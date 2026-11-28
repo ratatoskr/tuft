@@ -8,6 +8,7 @@ const addr_digits = std.fmt.comptimePrint("{d}", .{@sizeOf(usize) * 2});
 const insn = @import("tuft_arch").insn;
 const Memory = @import("Memory.zig");
 const originals = @import("originals.zig");
+const functions = @import("functions.zig");
 const AddressSource = originals.AddressSource;
 
 pub const State = union(enum) {
@@ -130,6 +131,14 @@ pub fn Generic(comptime Hooks: type) type {
             self.readCode(a, &bytes) catch return self.failed(error.InvalidPointer);
             const rel = std.mem.readInt(i32, &bytes, .little);
             return self.moved(a +% 4 +% @as(usize, @bitCast(@as(isize, rel))));
+        }
+
+        /// The start of the function this is in. Local memory only.
+        pub fn function(self: Self) Self {
+            const a = self.unwrap() catch return self;
+            if (!self.memory.isLocal()) return self.failed(error.NotLocal);
+            const base = @import("tuft_sys").module.containingBase(a) orelse return self.failed(error.NotInModule);
+            return self.moved(functions.startOf(self.memory, base, a) catch |err| return self.failed(err));
         }
 
         pub fn unwrap(self: Self) !usize {

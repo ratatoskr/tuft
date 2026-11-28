@@ -1,4 +1,5 @@
-//! Code found by a byte pattern, then maybe moved from, like `sig("48 8B 05 ??", Rip)`.
+//! Code found by a byte pattern, then maybe moved from, like `sig("48 8B 05 ??", Rip)`. Or by text it
+//! uses, like `str("fdk::ui::Manager::LoadLayout", Function)`, which carries across builds when bytes don't.
 
 const Sig = @This();
 
@@ -10,11 +11,16 @@ const Address = root.Address;
 const originals = @import("originals.zig");
 const AddressSource = originals.AddressSource;
 const Sources = originals.Sources;
+const refs = @import("refs.zig");
+const functions = @import("functions.zig");
+const sys = @import("tuft_sys");
 
 const log = std.log.scoped(.tuft_mem);
 
 /// Has to match exactly once, unless `first_match`, then `resolve` runs from the match.
-pattern: []const u8,
+pattern: []const u8 = "",
+/// Instead of `pattern`, the instruction that points at this text, a string of its own in the module.
+refers: ?[]const u8 = null,
 resolve: []const Step = &.{},
 /// Null is the game's exe.
 module: ?[]const u8 = null,
@@ -25,7 +31,10 @@ first_match: bool = false,
 /// Which copies it may be found in, `Sources(Live, Disk)` in text. Null leaves it to whoever looks.
 sources: ?Sources = null,
 
-/// In ZON it's `.rip`, `.follow`, `.rel32` or `.{ .offset = n }`.
+/// Most steps a sig takes in location text or a schema, since they're gathered on the stack.
+pub const max_steps = 16;
+
+/// In ZON it's `.rip`, `.follow`, `.rel32`, `.function` or `.{ .offset = n }`.
 pub const Step = union(enum) {
     offset: isize,
     /// Where the instruction here points, see `tuft_mem.Address.rip`.
@@ -34,6 +43,8 @@ pub const Step = union(enum) {
     follow,
     /// Where the 32-bit relative offset here points, see `tuft_mem.Address.rel32`.
     rel32,
+    /// The start of the function this is in, see `tuft_mem.Address.function`.
+    function,
 };
 
 /// `name` is what the scan gets logged as. Scans every time, so keep the result.
@@ -75,14 +86,31 @@ fn cachedSource(self: Sig, use: Sources) ?AddressSource {
     var stack: [1024]u8 = undefined;
     var first: std.heap.BufferFirstAllocator = .init(&stack, std.heap.smp_allocator);
     const gpa = first.allocator();
-    const p = root.pattern.parseAlloc(gpa, self.pattern) catch return null;
-    defer gpa.free(p);
-    const formatted = root.scans.formatAlloc(gpa, p) catch return null;
-    defer gpa.free(formatted);
+    const k = self.key(gpa) catch return null;
+    defer gpa.free(k);
     // Copies scan the same range, which is `.text` for whole-image sigs
     const r = (if (self.section.len == 0) self.codeRange() else self.range()) catch return null;
-    const hit = root.scans.cached(r.start, r.len, formatted, self.first_match) orelse return null;
+    const hit = root.scans.cached(r.start, r.len, k, self.first_match) orelse return null;
     return if (hit.source != .live and use.has(hit.source)) hit.source else null;
+}
+
+/// What it's known by in scans and the cache: the pattern as scans format it, or its text in quotes.
+pub fn key(self: Sig, gpa: std.mem.Allocator) ![]u8 {
+    if (self.refers) |text| return std.fmt.allocPrint(gpa, "\"{s}\"", .{text});
+    const p = try root.pattern.parseAlloc(gpa, self.pattern);
+    defer gpa.free(p);
+    return root.scans.formatAlloc(gpa, p);
+}
+
+/// A string anchor's text, from its `key`. Null for a pattern.
+pub fn textOfKey(k: []const u8) ?[]const u8 {
+    if (k.len < 2 or k[0] != '"' or k[k.len - 1] != '"') return null;
+    return k[1 .. k.len - 1];
+}
+
+/// Where it's looked for in live memory: text references in code, so `.text` when it's the whole image.
+pub fn searched(self: Sig) !root.Range {
+    return if (self.refers != null and self.section.len == 0) self.codeRange() else self.range();
 }
 
 /// Just the match, before `resolve`, in live memory.
@@ -92,6 +120,7 @@ pub fn find(self: Sig, name: []const u8) Address {
 
 /// Just the match, before `resolve`, in one copy. Whole-image sigs look in `.text`, copies only have code.
 pub fn findIn(self: Sig, name: []const u8, source: AddressSource) Address {
+    if (self.refers) |text| return self.findRef(name, text, source);
     const r = (if (source != .live and self.section.len == 0) self.codeRange() else self.range()) catch |err| return failed(name, err);
     var stack: [1024]u8 = undefined;
     var first: std.heap.BufferFirstAllocator = .init(&stack, std.heap.smp_allocator);
@@ -102,6 +131,70 @@ pub fn findIn(self: Sig, name: []const u8, source: AddressSource) Address {
     const copy = r.from(source);
     return if (self.first_match) copy.scanPatternFirst(name, p) else copy.scanPattern(name, p);
 }
+
+/// The instruction pointing at `text`, checked where it was last time first. Reported like a scan.
+fn findRef(self: Sig, name: []const u8, text: []const u8, source: AddressSource) Address {
+    const r = self.searched() catch |err| return failed(name, err);
+    const started = sys.clock.nanos();
+    var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const k = self.key(a) catch |err| return failed(name, err);
+    const code = refs.codeOf(r.start, r.len, source) orelse return failed(name, if (source == .live) error.Unreadable else error.NoOriginalCopy);
+    const data = refs.dataOf(a, r.start) catch |err| return failed(name, err);
+    var outcome: root.scans.Outcome = .not_found;
+    var found: usize = 0;
+    var matches: usize = 0;
+    cached: {
+        const hit = root.scans.cached(r.start, r.len, k, self.first_match) orelse break :cached;
+        if (hit.source != source) break :cached;
+        if (refs.pointsAtText(code, r.start, hit.at, data, text)) {
+            outcome = .found;
+            found = hit.at;
+            matches = 1;
+        } else root.scans.remember(r.start, r.len, k, self.first_match, null);
+    }
+    if (outcome != .found) {
+        const all = refs.find(a, code, r.start, data, text, max_refs) catch |err| return failed(name, err);
+        matches = all.len;
+        if (all.len > 0) {
+            found = all[0];
+            outcome = if (all.len == 1 or self.first_match or self.oneFunction(all)) .found else .not_unique;
+        }
+        if (outcome == .found) root.scans.remember(r.start, r.len, k, self.first_match, .{ .at = found, .source = source });
+    }
+    root.scans.report(&.{
+        .name = name,
+        .pattern = k,
+        .start = r.start,
+        .len = r.len,
+        .source = source,
+        .first_match = self.first_match,
+        .outcome = outcome,
+        .address = found,
+        .ns = sys.clock.nanos() -| started,
+    });
+    return switch (outcome) {
+        .found => Address.at(found).withSource(source),
+        .not_found => failed(name, error.PatternNotFound),
+        .not_unique => failed(name, error.PatternNotUnique),
+    };
+}
+
+/// Going to the function they're in, whether they're all in the same one, since a function can use its
+/// text more than once.
+fn oneFunction(self: Sig, all: []const usize) bool {
+    if (self.resolve.len == 0 or self.resolve[0] != .function) return false;
+    const base = sys.module.containingBase(all[0]) orelse return false;
+    const first = functions.startOf(.local, base, all[0]) catch return false;
+    for (all[1..]) |at| {
+        if ((functions.startOf(.local, base, at) catch return false) != first) return false;
+    }
+    return true;
+}
+
+/// References looked for before giving up on one being the only one.
+const max_refs = 64;
 
 /// Where it's scanned.
 pub fn range(self: Sig) !root.Range {
@@ -127,6 +220,7 @@ pub fn fromIn(self: Sig, name: []const u8, match: usize, source: AddressSource) 
         .rip => a.rip(),
         .follow => a.follow(),
         .rel32 => a.rel32(),
+        .function => a.function(),
     };
     _ = a.unwrap() catch |err| return failed(name, err);
     return a;
@@ -139,13 +233,14 @@ fn failed(name: []const u8, err: anyerror) Address {
 
 /// As `tuft_mem.Location` text, like `sig("48 8B 05 ??", FirstMatch, Rip, Section(".text"))`.
 pub fn format(self: Sig, w: *std.Io.Writer) std.Io.Writer.Error!void {
-    try w.print("sig(\"{s}\"", .{self.pattern});
+    if (self.refers) |text| try w.print("str(\"{s}\"", .{text}) else try w.print("sig(\"{s}\"", .{self.pattern});
     if (self.first_match) try w.writeAll(", FirstMatch");
     for (self.resolve) |step| switch (step) {
         .offset => |n| try w.print(", Offset({d})", .{n}),
         .rip => try w.writeAll(", Rip"),
         .follow => try w.writeAll(", Follow"),
         .rel32 => try w.writeAll(", Rel32"),
+        .function => try w.writeAll(", Function"),
     };
     if (self.sources) |s| try w.print(", {f}", .{s});
     if (self.module) |m| try w.print(", Module(\"{s}\")", .{m});
@@ -159,6 +254,8 @@ test "as location text" {
     try std.testing.expectEqualStrings("sig(\"48 8B ??\", Rip, Offset(-8), Module(\"kai.exe\"), Section(\".text\"))", try std.fmt.bufPrint(&buf, "{f}", .{s}));
     const more: Sig = .{ .pattern = "90", .first_match = true, .sources = .{ .snapshot = false }, .section = "" };
     try std.testing.expectEqualStrings("sig(\"90\", FirstMatch, Sources(Live, Disk))", try std.fmt.bufPrint(&buf, "{f}", .{more}));
+    const text: Sig = .{ .refers = "fdk::Camera::update", .resolve = &.{.function}, .section = "" };
+    try std.testing.expectEqualStrings("str(\"fdk::Camera::update\", Function)", try std.fmt.bufPrint(&buf, "{f}", .{text}));
 }
 
 test "falls through the copies" {
@@ -196,4 +293,26 @@ test "falls through the copies" {
     try std.testing.expectError(error.PatternNotUnique, sig.locate("marker").unwrap());
     const first: Sig = .{ .pattern = sig.pattern, .first_match = true };
     try std.testing.expectEqual(text.start + at, try first.locate("marker").unwrap());
+}
+
+/// Points at a string no other code has, for finding it by.
+noinline fn anchored() usize {
+    const text: [*:0]const u8 = "tuft str anchor 7f3a";
+    std.mem.doNotOptimizeAway(text);
+    return 1;
+}
+
+test "found by the text its code uses, then back to where the function starts" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    std.mem.doNotOptimizeAway(anchored());
+    var name_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const module = Module.containing(@intFromPtr(&anchored)) catch return error.SkipZigTest;
+    // Made here, since the literal itself would be a second reference to it
+    var text = "a3f7 rohcna rts tfut".*;
+    std.mem.reverse(u8, &text);
+    const s: Sig = .{ .refers = &text, .module = module.name(&name_buf).?, .section = "", .resolve = &.{.function} };
+    try std.testing.expectEqual(@intFromPtr(&anchored), try s.locate("anchored").unwrap());
+    // Only a string of its own counts
+    const tail: Sig = .{ .refers = text[5..], .module = s.module, .section = "" };
+    try std.testing.expectError(error.PatternNotFound, tail.locate("tail").unwrap());
 }

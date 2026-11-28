@@ -111,6 +111,16 @@ fn startOf(code: []const u8, base: usize, q: usize, target: usize) ?usize {
     return null;
 }
 
+/// Whether the instruction at `start` points at `target` through a 4-byte field.
+pub fn refersAt(code: []const u8, base: usize, start: usize, target: usize) bool {
+    if (start < base or start - base >= code.len) return false;
+    const s = start - base;
+    for (1..insn.max_len - 3) |field| {
+        if (pointsAt(code, base, s, field, target)) return true;
+    }
+    return false;
+}
+
 fn pointsAt(code: []const u8, base: usize, s: usize, field_offset: usize, target: usize) bool {
     const bytes = code[s..@min(code.len, s + insn.max_len)];
     const layout = insn.layoutOf(bytes) catch return false;

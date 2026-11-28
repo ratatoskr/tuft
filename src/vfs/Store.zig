@@ -8,11 +8,12 @@ const RwLock = @import("tuft_sys").sync.RwLock;
 
 const paths = @import("paths.zig");
 const native = @import("root.zig").native;
+const RefCount = @import("tuft_arch").atomic.RefCount;
 
 pub const Kind = enum { file, dir };
 
 pub const Node = struct {
-    refs: std.atomic.Value(u32) = .init(1),
+    refs: RefCount(u32) = .init(1),
     kind: Kind,
     /// Made for something under it, and goes away with its last child.
     implicit: bool,
@@ -30,7 +31,7 @@ pub const Node = struct {
     modified: i64,
 
     pub fn retain(self: *Node) void {
-        _ = self.refs.fetchAdd(1, .monotonic);
+        self.refs.retain();
     }
 
     pub fn size(self: *Node) u64 {
@@ -117,7 +118,7 @@ pub fn deinit(self: *Store) void {
 }
 
 pub fn release(self: *Store, node: *Node) void {
-    if (node.refs.fetchSub(1, .acq_rel) != 1) return;
+    if (!node.refs.release()) return;
     node.data.deinit(self.allocator);
     self.allocator.free(node.path);
     self.allocator.free(node.key);

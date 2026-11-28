@@ -1,6 +1,7 @@
 //! Fixed-size queue. Any thread pushes without allocating, one thread drains.
 
 const std = @import("std");
+const SpinLock = @import("tuft_arch").atomic.SpinLock;
 
 pub fn Mailbox(comptime T: type, comptime capacity_: usize) type {
     return struct {
@@ -9,7 +10,7 @@ pub fn Mailbox(comptime T: type, comptime capacity_: usize) type {
         pub const capacity = capacity_;
         pub const PushError = error{ QueueFull, Closed };
 
-        lock: std.atomic.Value(bool) = .init(false),
+        lock: SpinLock = .{},
         items: [capacity]T = undefined,
         len: usize = 0,
         closed: bool = false,
@@ -58,11 +59,11 @@ pub fn Mailbox(comptime T: type, comptime capacity_: usize) type {
         }
 
         fn acquire(self: *Self) void {
-            while (self.lock.cmpxchgWeak(false, true, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
+            self.lock.lock();
         }
 
         fn release(self: *Self) void {
-            self.lock.store(false, .release);
+            self.lock.unlock();
         }
     };
 }

@@ -3,6 +3,7 @@
 const LoadWatch = @This();
 
 const std = @import("std");
+const SpinLock = @import("tuft_arch").atomic.SpinLock;
 
 const win = @import("api.zig");
 
@@ -45,7 +46,7 @@ const Pending = struct {
 allocator: std.mem.Allocator,
 listener: Listener,
 cookie: ?*anyopaque = null,
-lock: std.atomic.Value(bool) = .init(false),
+lock: SpinLock = .{},
 queue: [queue_len]Pending = @splat(.{}),
 queued: usize = 0,
 dropped: std.atomic.Value(u32) = .init(0),
@@ -141,11 +142,11 @@ fn take(self: *LoadWatch) ?Pending {
 }
 
 fn acquire(self: *LoadWatch) void {
-    while (self.lock.cmpxchgWeak(false, true, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
+    self.lock.lock();
 }
 
 fn release(self: *LoadWatch) void {
-    self.lock.store(false, .release);
+    self.lock.unlock();
 }
 
 const tests = struct {

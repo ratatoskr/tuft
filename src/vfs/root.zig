@@ -74,7 +74,7 @@ pub const File = struct {
     opened_ns: u64,
     stats: Stats = .{},
 
-    refs: std.atomic.Value(u32) = .init(1),
+    refs: atomic.RefCount(u32) = .init(1),
     /// Live handles to it. Duplicates add one.
     handles: std.atomic.Value(u32) = .init(0),
     node: ?*Store.Node = null,
@@ -96,12 +96,12 @@ pub const File = struct {
     };
 
     pub fn retain(self: *File) void {
-        _ = self.refs.fetchAdd(1, .monotonic);
+        self.refs.retain();
     }
 
     /// Fires `closed` when the last one goes.
     pub fn release(self: *File, vfs: *Vfs) void {
-        if (self.refs.fetchSub(1, .acq_rel) != 1) return;
+        if (!self.refs.release()) return;
         vfs.closed.fire(.{self});
         self.state.deinit(vfs, self);
         if (self.node) |n| vfs.store.release(n);

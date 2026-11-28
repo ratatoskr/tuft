@@ -3,6 +3,7 @@
 const WhenLoaded = @This();
 
 const std = @import("std");
+const SpinLock = @import("tuft_arch").atomic.SpinLock;
 
 const win = @import("api.zig");
 const module = @import("module.zig");
@@ -62,18 +63,18 @@ fn nameIs(self: *const WhenLoaded, m: *const LoadWatch.Module) bool {
 
 /// They share one `LoadWatch` thread, so a slow `ready` holds up the others.
 const Hub = struct {
-    lock: std.atomic.Value(bool) = .init(false),
+    lock: SpinLock = .{},
     head: ?*WhenLoaded = null,
     watch: ?*LoadWatch = null,
     /// It frees itself with this.
     allocator: ?std.mem.Allocator = null,
 
     fn acquire(self: *Hub) void {
-        while (self.lock.cmpxchgWeak(false, true, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
+        self.lock.lock();
     }
 
     fn release(self: *Hub) void {
-        self.lock.store(false, .release);
+        self.lock.unlock();
     }
 
     fn add(self: *Hub, allocator: std.mem.Allocator, w: *WhenLoaded) !void {

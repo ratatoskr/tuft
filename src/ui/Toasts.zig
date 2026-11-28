@@ -100,7 +100,7 @@ const Slot = struct {
 
 /// For the slots' text.
 allocator: std.mem.Allocator = std.heap.smp_allocator,
-locked: atomic.Value(bool) = .init(false),
+locked: atomic.SpinLock = .{},
 /// Oldest first, the first `len` showing.
 slots: [capacity]Slot = @splat(.{}),
 len: u8 = 0,
@@ -291,11 +291,11 @@ fn find(self: *Toasts, id: Id) ?*Slot {
 }
 
 fn lock(self: *Toasts) void {
-    while (self.locked.cmpxchgWeak(false, true, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
+    self.locked.lock();
 }
 
 fn unlock(self: *Toasts) void {
-    self.locked.store(false, .release);
+    self.locked.unlock();
 }
 
 /// Copies what fits without splitting a UTF-8 character.

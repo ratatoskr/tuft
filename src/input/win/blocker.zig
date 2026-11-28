@@ -469,18 +469,7 @@ fn unpack(value: u64) win.POINT {
     return .{ .x = @bitCast(@as(u32, @truncate(value >> 32))), .y = @bitCast(@as(u32, @truncate(value))) };
 }
 
-/// For short critical sections inside game hooks. No allocation, no OS waits.
-pub const SpinLock = struct {
-    locked: std.atomic.Value(bool) = .init(false),
-
-    pub fn lock(self: *SpinLock) void {
-        while (self.locked.cmpxchgWeak(false, true, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
-    }
-
-    pub fn unlock(self: *SpinLock) void {
-        self.locked.store(false, .release);
-    }
-};
+pub const SpinLock = tuft_arch.atomic.SpinLock;
 
 const tests = struct {
     const testing = std.testing;

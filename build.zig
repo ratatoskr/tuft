@@ -74,7 +74,9 @@ pub fn build(b: *std.Build) void {
         .{ .name = "zydis", .module = zydis_t },
         .{ .name = "salamander_dyn", .module = salamander.module("salamander_dyn") },
     });
-    const text = ctx.addModule("text", &.{});
+    const text = ctx.addModule("text", &.{
+        .{ .name = "tuft_arch", .module = arch },
+    });
     // Plain maths, with nothing under it, so anything can share its types
     const math = ctx.addModule("math", &.{});
     const sys = ctx.addModule("sys", &.{

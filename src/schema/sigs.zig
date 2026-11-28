@@ -1,13 +1,15 @@
-//! What a `[Sig("48 8B 05", Offset(3), Rip, Follow, ...)]` or `[VirtualTable]` annotation says, as a `mem.Sig`.
+//! What a `[Sig("48 8B 05", Offset(3), Rip, Follow, ...)]`, `[Str("fdk::Camera::update", Function)]` or
+//! `[VirtualTable]` annotation says, as a `mem.Sig`. A `Str` is found by the code that points at its text.
 //! `Module` and `Section` can also be annotations of their own.
 
 const std = @import("std");
 const mem = @import("tuft_mem");
 const sal = @import("salamander_schema").Schema;
 
-pub const names = [_][]const u8{ "Sig", "Module", "Section", "VirtualTable" };
+pub const names = [_][]const u8{ "Sig", "Str", "Module", "Section", "VirtualTable" };
 
-pub const max_steps = 8;
+/// Shared with location text, so a sig that works there works here.
+pub const max_steps = mem.Sig.max_steps;
 
 pub const Error = error{ NoPattern, BadStep, TooManySteps, BadModule, BadSection, BadSources };
 
@@ -20,15 +22,16 @@ pub fn find(annotations: []const sal.Annotation, namespace: ?[]const u8, name: [
     return null;
 }
 
-/// `which` is `Sig` or `VirtualTable`. Its steps go in `steps`, which has to outlive it.
+/// `which` is `Sig`, which takes a `Str` too, or `VirtualTable`. Its steps go in `steps`, which has to outlive it.
 pub fn of(annotations: []const sal.Annotation, namespace: ?[]const u8, which: []const u8, steps: *[max_steps]mem.Sig.Step) Error!?mem.Sig {
-    const a = find(annotations, namespace, which) orelse return null;
+    const sig_one = std.mem.eql(u8, which, "Sig");
+    const a = find(annotations, namespace, which) orelse (if (sig_one) find(annotations, namespace, "Str") else null) orelse return null;
     if (a.args.len == 0 or a.args[0] != .string) return error.NoPattern;
-    var sig: mem.Sig = .{ .pattern = a.args[0].string };
+    var sig: mem.Sig = if (std.mem.eql(u8, a.name, "Str")) .{ .refers = a.args[0].string, .section = "" } else .{ .pattern = a.args[0].string };
     var len: usize = 0;
     for (a.args[1..]) |arg| {
         const step: ?mem.Sig.Step = switch (arg) {
-            .ident => |n| if (std.mem.eql(u8, n, "Rip")) .rip else if (std.mem.eql(u8, n, "Follow")) .follow else if (std.mem.eql(u8, n, "Rel32")) .rel32 else if (std.mem.eql(u8, n, "FirstMatch")) blk: {
+            .ident => |n| if (std.mem.eql(u8, n, "Rip")) .rip else if (std.mem.eql(u8, n, "Follow")) .follow else if (std.mem.eql(u8, n, "Rel32")) .rel32 else if (std.mem.eql(u8, n, "Function")) .function else if (std.mem.eql(u8, n, "FirstMatch")) blk: {
                 sig.first_match = true;
                 break :blk null;
             } else return error.BadStep,
@@ -76,8 +79,8 @@ pub fn alloc(arena: std.mem.Allocator, annotations: []const sal.Annotation, name
 /// What to say about each error, after where it is.
 pub fn explain(err: Error) []const u8 {
     return switch (err) {
-        error.NoPattern => "it starts with its bytes, like [Sig(\"48 8B 05 ?? ?? ?? ??\", Offset(3), Rip)]",
-        error.BadStep => "after the bytes come Offset(n), Rip, Follow, Rel32, FirstMatch, Sources(Live, Snapshot, Disk), Module(\"x.dll\") or Section(\".text\")",
+        error.NoPattern => "it starts with its bytes or text, like [Sig(\"48 8B 05 ?? ?? ?? ??\", Offset(3), Rip)] or [Str(\"fdk::Camera::update\", Function)]",
+        error.BadStep => "after the bytes or text come Offset(n), Rip, Follow, Rel32, Function, FirstMatch, Sources(Live, Snapshot, Disk), Module(\"x.dll\") or Section(\".text\")",
         error.TooManySteps => "that's more steps than fit",
         error.BadModule => "Module takes a name, like Module(\"game.dll\")",
         error.BadSection => "Section takes a name, like Section(\".text\")",

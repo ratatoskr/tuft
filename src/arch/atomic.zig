@@ -79,6 +79,47 @@ pub fn Value(comptime T: type) type {
 
 const atomic = @This();
 
+/// For short critical sections, even inside game hooks: no allocation and no OS waits. Not reentrant.
+pub const SpinLock = struct {
+    locked: std.atomic.Value(bool) = .init(false),
+
+    pub fn lock(self: *SpinLock) void {
+        while (self.locked.cmpxchgWeak(false, true, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
+    }
+
+    pub fn unlock(self: *SpinLock) void {
+        self.locked.store(false, .release);
+    }
+};
+
+/// How many hold something shared, which the last to let go frees. Any thread.
+pub fn RefCount(comptime T: type) type {
+    return struct {
+        const Self = @This();
+
+        count: std.atomic.Value(T),
+
+        /// Starts with `n` holders, usually just whoever made it.
+        pub fn init(n: T) Self {
+            return .{ .count = .init(n) };
+        }
+
+        /// One more. Only by someone already holding it, or under the lock that keeps it alive.
+        pub fn retain(self: *Self) void {
+            _ = self.count.fetchAdd(1, .monotonic);
+        }
+
+        /// True for the last, who frees it.
+        pub fn release(self: *Self) bool {
+            return self.count.fetchSub(1, .acq_rel) == 1;
+        }
+
+        pub fn holders(self: *const Self) T {
+            return self.count.load(.acquire);
+        }
+    };
+}
+
 pub fn load(comptime T: type, ptr: *const T, comptime order: AtomicOrder) T {
     if (comptime !isWide(T)) return @atomicLoad(T, ptr, order);
     // A cmpxchg of 0 with 0 reads without changing it
@@ -154,6 +195,14 @@ const tests = struct {
         try testing.expectEqual(null, v.cmpxchgStrong(0x9ABC_DEF1, 7, .seq_cst, .seq_cst));
         try testing.expectEqual(7, v.cmpxchgStrong(0, 8, .seq_cst, .seq_cst));
         try testing.expectEqual(7, v.swap(9, .seq_cst));
+    }
+
+    test "the last to let go frees it" {
+        var r: RefCount(u8) = .init(1);
+        r.retain();
+        try testing.expectEqual(2, r.holders());
+        try testing.expect(!r.release());
+        try testing.expect(r.release());
     }
 
     test "free functions on fields" {

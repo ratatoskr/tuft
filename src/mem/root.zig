@@ -7,6 +7,8 @@ const sys_memory = @import("tuft_sys").memory;
 pub const pattern = @import("pattern.zig");
 pub const insn = @import("tuft_arch").insn;
 pub const scans = @import("scans.zig");
+pub const refs = @import("refs.zig");
+pub const functions = @import("functions.zig");
 pub const originals = @import("originals.zig");
 pub const AddressSource = originals.AddressSource;
 pub const Sources = originals.Sources;
@@ -57,6 +59,7 @@ pub fn With(comptime Hooks: type) type {
 test {
     std.testing.refAllDecls(@This());
     _ = @import("caves.zig");
+    _ = @import("functions.zig");
     _ = Placement;
     _ = values;
     _ = Search;
