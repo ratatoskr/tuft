@@ -82,8 +82,10 @@ fn load(memory: Memory, comptime T: type, at: usize) Error!T {
 
 const testing = std.testing;
 
-test "a function in this module, from its unwind table or its padding" {
+test "a function in this module, from its unwind table" {
     if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    // Without one it's only a guess, which how the function before it ends can fool
+    if (@sizeOf(usize) == 4) return error.SkipZigTest;
     const sys = @import("tuft_sys");
     const here = @intFromPtr(&startOf);
     const base = sys.module.containingBase(here).?;

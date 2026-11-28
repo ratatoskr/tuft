@@ -23,6 +23,9 @@ pub const Options = struct {
     max_len: usize = 256,
     /// Code pointing at it to try. Past that, the first ones found.
     max_refs: usize = 2000,
+    /// On x86, code holding the address as it is counts too, like `push offset text`. For finding uses
+    /// of something, not for sigs, since no step reads an address held that way.
+    immediates: bool = false,
     cancel: ?*const Atomic(bool) = null,
     /// Places tried so far, for showing progress.
     progress: ?*Atomic(u32) = null,
@@ -86,7 +89,7 @@ pub fn references(arena: std.mem.Allocator, code: []const u8, base: usize, targe
         const hit = after +% rel == target or after + 1 +% rel == target or after + 2 +% rel == target or
             after + 4 +% rel == target or (!is64 and field == target);
         if (!hit) continue;
-        const start = startOf(code, base, q, target) orelse continue;
+        const start = startOf(code, base, q, target, options.immediates) orelse continue;
         if (out.items.len > 0 and out.items[out.items.len - 1] == base + start) continue;
         try out.append(arena, base + start);
         if (out.items.len >= options.max_refs) break;
@@ -95,33 +98,33 @@ pub fn references(arena: std.mem.Allocator, code: []const u8, base: usize, targe
 }
 
 /// Where the instruction holding a 4-byte field at `q` starts, if it points at `target`.
-fn startOf(code: []const u8, base: usize, q: usize, target: usize) ?usize {
+fn startOf(code: []const u8, base: usize, q: usize, target: usize, immediates: bool) ?usize {
     var back: usize = 1;
     while (back <= @min(q, insn.max_len - 4)) : (back += 1) {
         const s = q - back;
-        if (!pointsAt(code, base, s, back, target)) continue;
+        if (!pointsAt(code, base, s, back, target, immediates)) continue;
         // Take its prefixes too, like REX.W. Branches have none, so a byte before one isn't theirs
         const flow = (insn.layoutOf(code[s..@min(code.len, s + insn.max_len)]) catch unreachable).flow;
         if (flow == .call or flow == .jump) return s;
         var start = s;
-        if (is64 and start > 0 and code[start - 1] & 0xF0 == 0x40 and pointsAt(code, base, start - 1, q - start + 1, target)) start -= 1;
-        while (start > 0 and isLegacyPrefix(code[start - 1]) and pointsAt(code, base, start - 1, q - start + 1, target)) start -= 1;
+        if (is64 and start > 0 and code[start - 1] & 0xF0 == 0x40 and pointsAt(code, base, start - 1, q - start + 1, target, immediates)) start -= 1;
+        while (start > 0 and isLegacyPrefix(code[start - 1]) and pointsAt(code, base, start - 1, q - start + 1, target, immediates)) start -= 1;
         return start;
     }
     return null;
 }
 
-/// Whether the instruction at `start` points at `target` through a 4-byte field.
+/// Whether the instruction at `start` points at `target` through a 4-byte field, or holds it as it is on x86.
 pub fn refersAt(code: []const u8, base: usize, start: usize, target: usize) bool {
     if (start < base or start - base >= code.len) return false;
     const s = start - base;
     for (1..insn.max_len - 3) |field| {
-        if (pointsAt(code, base, s, field, target)) return true;
+        if (pointsAt(code, base, s, field, target, true)) return true;
     }
     return false;
 }
 
-fn pointsAt(code: []const u8, base: usize, s: usize, field_offset: usize, target: usize) bool {
+fn pointsAt(code: []const u8, base: usize, s: usize, field_offset: usize, target: usize, immediates: bool) bool {
     const bytes = code[s..@min(code.len, s + insn.max_len)];
     const layout = insn.layoutOf(bytes) catch return false;
     if (layout.flow == .conditional) return false;
@@ -129,6 +132,8 @@ fn pointsAt(code: []const u8, base: usize, s: usize, field_offset: usize, target
         if (f.offset == field_offset and f.len == 4) break true;
     } else false;
     if (!has_field) return false;
+    // x86 code holds addresses as they are too, like `push offset text` or `mov eax, offset text`
+    if (immediates and !is64 and std.mem.readInt(u32, bytes[field_offset..][0..4], .little) == target) return true;
     const to = insn.toStaticAddressOf(bytes, base + s) catch return false;
     return to == target;
 }

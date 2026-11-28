@@ -37,7 +37,7 @@ pub fn find(arena: std.mem.Allocator, code: []const u8, code_base: usize, data: 
     for (data) |d| {
         var at: usize = 0;
         while (nextText(d.bytes, text, at)) |i| : (at = i + 1) {
-            for (try sig_maker.references(arena, code, code_base, d.base + i, .{ .max_refs = limit })) |r| {
+            for (try sig_maker.references(arena, code, code_base, d.base + i, .{ .max_refs = limit, .immediates = true })) |r| {
                 if (std.mem.indexOfScalar(usize, out.items, r) == null) try out.append(arena, r);
             }
             if (out.items.len >= limit) break;
