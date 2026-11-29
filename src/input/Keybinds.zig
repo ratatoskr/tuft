@@ -277,8 +277,7 @@ fn bindRaw(self: *Keybinds, action: Action, ctx: ?*anyopaque, call: *const fn (?
     return binding;
 }
 
-/// Tells the blocker what hiding bindings are bound to, so every channel hides their presses. Any
-/// thread, without `lock`.
+/// Tells the blocker what hiding bindings are bound to. Any thread, without `lock`.
 fn refreshClaims(self: *Keybinds) void {
     self.claims_lock.lock();
     defer self.claims_lock.unlock();

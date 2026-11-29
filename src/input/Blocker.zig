@@ -38,9 +38,8 @@ consume_buttons: std.atomic.Value(u8) = .init(0),
 /// Ones pressed while consumed, hidden till they're let go. The window thread writes.
 consumed_buttons: std.atomic.Value(u8) = .init(0),
 consume_wheel: std.atomic.Value(bool) = .init(false),
-/// What hiding keybinds are bound to, by `Key` value: a bit per modifier combination their press
-/// is ours with, see `modsBit`. So every channel hides a bound press, even ones that tell the game
-/// before the keybinds see it, like raw input. Keybinds writes it.
+/// What hiding keybinds are bound to, by `Key` value, a bit per modifier combination (`modsBit`),
+/// so every input channel hides their presses. Keybinds writes it.
 claimed: [256]std.atomic.Value(u16) = @splat(.init(0)),
 any_claimed: std.atomic.Value(bool) = .init(false),
 

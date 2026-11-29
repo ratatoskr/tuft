@@ -481,8 +481,13 @@ pub const Mat4 = extern struct {
 
     /// A camera's view, from `eye` looking at `target`.
     pub fn lookAt(eye: Vec3, target: Vec3, up: Vec3, hand: Hand) Mat4 {
+        return lookTo(eye, target.sub(eye), up, hand);
+    }
+
+    /// A camera's view, from `eye` looking along `toward`. Precise far from the origin.
+    pub fn lookTo(eye: Vec3, toward_raw: Vec3, up: Vec3, hand: Hand) Mat4 {
         // Where it looks is +z for left-handed views and -z for right-handed ones
-        const toward = target.sub(eye).normalize();
+        const toward = toward_raw.normalize();
         const z = if (hand == .left) toward else toward.neg();
         const x = up.cross(z).normalize();
         const y = z.cross(x);

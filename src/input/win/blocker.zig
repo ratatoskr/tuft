@@ -123,8 +123,7 @@ pub fn captureChanged(self: *Win32, taken: Channels, returned: Channels) void {
     if (returned.contains(.mouse_motion)) self.restoreClip();
 }
 
-/// Window thread. Fully hidden raw input goes to `DefWindowProc`, which frees it, as does a
-/// hidden key's.
+/// Window thread. Hidden raw input goes to `DefWindowProc`, which frees it.
 pub fn hideMessage(self: *Win32, m: *const tuft_window.Message) ?isize {
     if (m.msg != win.WM_INPUT) return null;
     const device = raw_input.deviceOf(m.lparam) orelse return null;
@@ -324,8 +323,8 @@ fn vkHidden(self: *const Win32, vk: u8) bool {
     return self.blocker.claims(key);
 }
 
-/// A keyboard record for a hidden key. A press goes by keybinds too, since raw input comes before
-/// the messages they see, but a release only by what's consumed, so the game never misses one.
+/// A keyboard record for a hidden key. Presses count keybinds' claims, releases don't, so the game
+/// never misses one.
 fn rawKeyHidden(self: *const Win32, record: []const u8) bool {
     if (Blocker.isBypassing()) return false;
     const k = raw_input.keyboardKey(record) orelse return false;
