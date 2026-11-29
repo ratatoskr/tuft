@@ -74,6 +74,9 @@ pub const fiber = struct {
     pub const inFiber = native.fiber.inFiber;
 };
 
+/// Folders watched for changes, like builds landing. Windows only.
+pub const DirWatcher = native.DirWatcher;
+
 pub const clock = struct {
     /// Monotonic, same across threads and modules.
     pub const nanos = native.clock.nanos;

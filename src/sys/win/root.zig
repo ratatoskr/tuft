@@ -13,6 +13,7 @@ pub const LoadWatch = @import("loads.zig");
 pub const WhenLoaded = @import("when_loaded.zig");
 pub const exceptions = @import("exceptions.zig");
 pub const fiber = @import("fiber.zig");
+pub const DirWatcher = @import("dir_watch.zig");
 
 test {
     _ = exceptions;
@@ -28,5 +29,6 @@ test {
     _ = terminal;
     _ = LoadWatch;
     _ = WhenLoaded;
+    _ = DirWatcher;
     _ = fiber;
 }
