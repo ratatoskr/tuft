@@ -16,6 +16,8 @@ pub const Devices = @import("root.zig").Devices;
 pub const Channel = @import("root.zig").Channel;
 pub const Channels = @import("root.zig").Channels;
 pub const MouseButton = @import("root.zig").MouseButton;
+const Key = @import("root.zig").Key;
+const Mods = @import("root.zig").Mods;
 
 pub const Backend = switch (builtin.os.tag) {
     .windows => @import("win/blocker.zig"),
@@ -36,6 +38,11 @@ consume_buttons: std.atomic.Value(u8) = .init(0),
 /// Ones pressed while consumed, hidden till they're let go. The window thread writes.
 consumed_buttons: std.atomic.Value(u8) = .init(0),
 consume_wheel: std.atomic.Value(bool) = .init(false),
+/// What hiding keybinds are bound to, by `Key` value: a bit per modifier combination their press
+/// is ours with, see `modsBit`. So every channel hides a bound press, even ones that tell the game
+/// before the keybinds see it, like raw input. Keybinds writes it.
+claimed: [256]std.atomic.Value(u16) = @splat(.init(0)),
+any_claimed: std.atomic.Value(bool) = .init(false),
 
 /// Failed hooks get logged and skipped. Nothing is hidden until `capture`.
 pub fn create(allocator: std.mem.Allocator, window: *Window) !*Blocker {
@@ -88,6 +95,40 @@ pub fn hideKey(self: *Blocker, key: @import("root.zig").Key, hide_it: bool) void
 
 pub fn isKeyHidden(self: *const Blocker, key: @import("root.zig").Key) bool {
     return self.backend.isKeyHidden(key);
+}
+
+/// A bit per `Key` value, see `claimed`.
+pub const Claims = [256]u16;
+/// Any modifiers, for held keybinds and controller buttons.
+pub const all_mods: u16 = 0xFFFF;
+
+pub fn modsBit(mods: Mods) u16 {
+    const i = @as(u4, @intFromBool(mods.ctrl)) | (@as(u4, @intFromBool(mods.shift)) << 1) |
+        (@as(u4, @intFromBool(mods.alt)) << 2) | (@as(u4, @intFromBool(mods.super)) << 3);
+    return @as(u16, 1) << i;
+}
+
+/// Keybinds' whole table. Any thread.
+pub fn setClaims(self: *Blocker, claims_: *const Claims) void {
+    var any = false;
+    for (&self.claimed, claims_) |*c, v| {
+        c.store(v, .release);
+        any = any or v != 0;
+    }
+    self.any_claimed.store(any, .release);
+}
+
+/// Whether pressing `key` now, with the modifiers held, is a hiding keybind's. Any thread.
+pub fn claims(self: *const Blocker, key: Key) bool {
+    if (bypassing) return false;
+    const mask = self.claimed[@backingInt(key)].load(.acquire);
+    if (mask == 0) return false;
+    if (mask == all_mods) return true;
+    return mask & modsBit(self.backend.modsNow()) != 0;
+}
+
+pub fn anyClaimed(self: *const Blocker) bool {
+    return !bypassing and self.any_claimed.load(.acquire);
 }
 
 /// Hides presses of these `MouseButton` bits from the game, each till released. Any thread.

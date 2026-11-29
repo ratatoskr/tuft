@@ -68,6 +68,22 @@ pub const Records = struct {
     }
 };
 
+/// A keyboard record's key and whether it's going up, else null.
+pub fn keyboardKey(record: []const u8) ?struct { key: input.Key, up: bool } {
+    if (record.len < keyboard_size or std.mem.readInt(u32, record[0..4], .little) != RIM_TYPEKEYBOARD) return null;
+    const make = std.mem.readInt(u16, record[24..26], .little);
+    const flags = std.mem.readInt(u16, record[26..28], .little);
+    const vk = std.mem.readInt(u16, record[30..32], .little);
+    const key = @import("input.zig").keyOfRaw(vk, make, flags & RI_KEY_E0 != 0) orelse return null;
+    return .{ .key = key, .up = flags & RI_KEY_BREAK != 0 };
+}
+
+/// Leaves a keyboard record saying nothing: an unknown key, which games skip.
+pub fn blankKey(record: []u8) void {
+    std.mem.writeInt(u16, record[24..26], 0xFF, .little); // KEYBOARD_OVERRUN_MAKE_CODE
+    std.mem.writeInt(u16, record[30..32], 0xFF, .little);
+}
+
 /// Whether hiding `hidden` leaves nothing, so we drop records instead of editing.
 pub fn hidesAll(device: Device, hidden: Channels) bool {
     return switch (device) {
@@ -303,6 +319,26 @@ const tests = struct {
         strip(&r, .empty, .{ .wheel = true });
         try testing.expectEqual(0x0001, std.mem.readInt(u16, r[28..30], .little));
         try testing.expectEqual(0, std.mem.readInt(u16, r[30..32], .little));
+    }
+
+    test "a keyboard record's key, and blanking it" {
+        var r: [keyboard_size]u8 align(8) = @splat(0);
+        writeHeader(&r, RIM_TYPEKEYBOARD);
+        std.mem.writeInt(u16, r[24..26], 0x52, .little); // Insert's make code
+        std.mem.writeInt(u16, r[26..28], RI_KEY_E0, .little);
+        std.mem.writeInt(u16, r[30..32], 0x2D, .little); // VK_INSERT
+        const k = keyboardKey(&r).?;
+        try testing.expectEqual(input.Key.insert, k.key);
+        try testing.expect(!k.up);
+        std.mem.writeInt(u16, r[26..28], RI_KEY_E0 | RI_KEY_BREAK, .little);
+        try testing.expect(keyboardKey(&r).?.up);
+        blankKey(&r);
+        try testing.expectEqual(null, keyboardKey(&r));
+        // Right Ctrl is Ctrl with E0
+        std.mem.writeInt(u16, r[24..26], 0x1D, .little);
+        std.mem.writeInt(u16, r[26..28], RI_KEY_E0, .little);
+        std.mem.writeInt(u16, r[30..32], 0x11, .little);
+        try testing.expectEqual(input.Key.right_ctrl, keyboardKey(&r).?.key);
     }
 
     test "held and release records" {

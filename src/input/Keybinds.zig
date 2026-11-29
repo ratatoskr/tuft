@@ -27,7 +27,7 @@ pub const Action = struct {
     name: []const u8,
     /// Any of them does it, like a key and a controller button.
     keys: Keys,
-    /// Hide the key's messages and polling from the game. Raw input still sees it.
+    /// Hide the key from the game, through every way it reads input.
     consume: bool = true,
     /// Also matches while ImGui takes text input.
     while_typing: bool = false,
@@ -58,6 +58,8 @@ typing: std.atomic.Value(bool) = .init(false),
 paused: tuft_arch.atomic.Value(bool) = .init(false),
 queue: Queue = .{},
 queue_overflowed: std.atomic.Value(bool) = .init(false),
+/// So the blocker's claims are written one at a time, the latest last.
+claims_lock: tuft_sys.sync.RwLock = .{},
 
 // Window thread only
 /// Keyed by the key that pressed them.
@@ -134,23 +136,27 @@ pub const Binding = struct {
     /// Whether it hides its key from the game, from the next press. Any thread.
     pub fn setConsume(self: *Binding, on: bool) void {
         self.consume.store(on, .release);
+        self.keybinds.refreshClaims();
     }
 
     /// Counts from the next press. Any thread.
     pub fn rebind(self: *Binding, keys: Keys) error{InvalidChord}!void {
         if (!keys.isValid(self.held)) return error.InvalidChord;
         const k = self.keybinds;
-        k.lock.lock();
-        defer k.lock.unlock();
-        for (k.bindings.items) |other| {
-            if (other == self) continue;
-            for (0..keys.count()) |i| {
-                const chord = keys.get(i).?;
-                if (other.keys.contains(chord)) log.warn("{s} and {s} are both bound to {f}", .{ other.id, self.id, chord });
+        {
+            k.lock.lock();
+            defer k.lock.unlock();
+            for (k.bindings.items) |other| {
+                if (other == self) continue;
+                for (0..keys.count()) |i| {
+                    const chord = keys.get(i).?;
+                    if (other.keys.contains(chord)) log.warn("{s} and {s} are both bound to {f}", .{ other.id, self.id, chord });
+                }
             }
+            self.keys = keys;
+            _ = k.changes.fetchAdd(1, .release);
         }
-        self.keys = keys;
-        _ = k.changes.fetchAdd(1, .release);
+        k.refreshClaims();
     }
 };
 
@@ -175,6 +181,7 @@ pub fn destroy(self: *Keybinds) void {
     while (it.next()) |key| self.blocker.hideKey(key, false);
     var pad_it = self.pad_consumed.iterator();
     while (pad_it.next()) |key| self.blocker.hideKey(key, false);
+    self.blocker.setClaims(&@splat(0));
     if (self.bindings.items.len != 0) log.err("{d} keybinding(s) still bound at shutdown", .{self.bindings.items.len});
     self.bindings.deinit(self.allocator);
     self.held.deinit(self.allocator);
@@ -185,12 +192,12 @@ pub fn destroy(self: *Keybinds) void {
 
 /// While typing only `while_typing` bindings match. Any thread.
 pub fn setTyping(self: *Keybinds, on: bool) void {
-    self.typing.store(on, .release);
+    if (self.typing.swap(on, .acq_rel) != on) self.refreshClaims();
 }
 
 /// Nothing matches while paused, like when a key is being picked for one. Any thread.
 pub fn setPaused(self: *Keybinds, on: bool) void {
-    self.paused.store(on, .release);
+    if (self.paused.swap(on, .acq_rel) != on) self.refreshClaims();
 }
 
 /// Controller buttons match too, on the poll thread. `gamepads` has to outlive this.
@@ -253,18 +260,42 @@ fn bindRaw(self: *Keybinds, action: Action, ctx: ?*anyopaque, call: *const fn (?
     binding.subscription = try self.triggered.subscribeUnscoped(binding, Binding.onTrigger);
     errdefer binding.subscription.unsubscribe();
 
-    self.lock.lock();
-    defer self.lock.unlock();
-    for (self.bindings.items) |other| {
-        if (std.mem.eql(u8, other.id, id)) return error.AlreadyBound;
-        for (0..action.keys.count()) |i| {
-            const chord = action.keys.get(i).?;
-            if (other.keys.contains(chord)) log.warn("{s} and {s} are both bound to {f}", .{ other.id, id, chord });
+    {
+        self.lock.lock();
+        defer self.lock.unlock();
+        for (self.bindings.items) |other| {
+            if (std.mem.eql(u8, other.id, id)) return error.AlreadyBound;
+            for (0..action.keys.count()) |i| {
+                const chord = action.keys.get(i).?;
+                if (other.keys.contains(chord)) log.warn("{s} and {s} are both bound to {f}", .{ other.id, id, chord });
+            }
+        }
+        try self.bindings.append(self.allocator, binding);
+        _ = self.changes.fetchAdd(1, .release);
+    }
+    self.refreshClaims();
+    return binding;
+}
+
+/// Tells the blocker what hiding bindings are bound to, so every channel hides their presses. Any
+/// thread, without `lock`.
+fn refreshClaims(self: *Keybinds) void {
+    self.claims_lock.lock();
+    defer self.claims_lock.unlock();
+    var table: Blocker.Claims = @splat(0);
+    if (!self.paused.load(.acquire)) {
+        const typing = self.typing.load(.acquire);
+        self.lock.lockShared();
+        defer self.lock.unlockShared();
+        for (self.bindings.items) |b| {
+            if (!b.consume.load(.acquire) or (typing and !b.while_typing)) continue;
+            for (0..b.keys.count()) |i| {
+                const c = b.keys.get(i).?;
+                table[@backingInt(c.key)] |= if (b.held or @import("root.zig").isPad(c.key)) Blocker.all_mods else Blocker.modsBit(c.mods);
+            }
         }
     }
-    try self.bindings.append(self.allocator, binding);
-    _ = self.changes.fetchAdd(1, .release);
-    return binding;
+    self.blocker.setClaims(&table);
 }
 
 /// Bindings on the same key, which all fire. Free with `freeClashes`.
@@ -333,16 +364,19 @@ pub fn countPrefix(self: *Keybinds, prefix: []const u8) usize {
 }
 
 fn remove(self: *Keybinds, binding: *Binding) void {
-    self.lock.lock();
-    defer self.lock.unlock();
-    for (self.bindings.items, 0..) |b, i| {
-        if (b == binding) {
-            // Keeps the order, which clashes are listed in
-            _ = self.bindings.orderedRemove(i);
-            _ = self.changes.fetchAdd(1, .release);
-            return;
+    {
+        self.lock.lock();
+        defer self.lock.unlock();
+        for (self.bindings.items, 0..) |b, i| {
+            if (b == binding) {
+                // Keeps the order, which clashes are listed in
+                _ = self.bindings.orderedRemove(i);
+                _ = self.changes.fetchAdd(1, .release);
+                break;
+            }
         }
     }
+    self.refreshClaims();
 }
 
 // Window thread
@@ -578,6 +612,48 @@ const tests = struct {
         _ = rig.send(api.WM_CHAR, 'a', 1);
         try testing.expectEqual(1, Rig.game.count(api.WM_KEYDOWN));
         try testing.expectEqual(1, Rig.game.count(api.WM_CHAR));
+    }
+
+    test "hiding bindings claim their keys before any press" {
+        var rig: Rig = undefined;
+        try rig.init();
+        defer rig.deinit();
+        const claimed = struct {
+            fn f(r: *Rig, key: @import("root.zig").Key) u16 {
+                return r.blocker.claimed[@backingInt(key)].load(.acquire);
+            }
+        }.f;
+
+        var rec: Recorder = .{};
+        const insert = try rig.keybinds.bindUnscoped(.{ .id = "test.insert", .name = "Insert", .keys = .{ .key = .insert } }, &rec, Recorder.onPhase);
+        try rig.keybinds.bind(&rig.scope, .{ .id = "test.ctrl_f8", .name = "Ctrl+F8", .keys = .{ .key = .f8, .mods = .{ .ctrl = true } }, .while_typing = true }, &rec, Recorder.onPhase);
+        try rig.keybinds.bind(&rig.scope, .{ .id = "test.w", .name = "Forward", .keys = .{ .key = .w }, .held = true }, &rec, Recorder.onPhase);
+        try rig.keybinds.bind(&rig.scope, .{ .id = "test.f9", .name = "F9", .keys = .{ .key = .f9 }, .consume = false }, &rec, Recorder.onPhase);
+        try testing.expectEqual(Blocker.modsBit(.{}), claimed(&rig, .insert));
+        try testing.expectEqual(Blocker.modsBit(.{ .ctrl = true }), claimed(&rig, .f8));
+        try testing.expectEqual(Blocker.all_mods, claimed(&rig, .w));
+        try testing.expectEqual(0, claimed(&rig, .f9));
+        try testing.expect(rig.blocker.any_claimed.load(.acquire));
+
+        // Typing leaves only the ones that work while typing
+        rig.keybinds.setTyping(true);
+        try testing.expectEqual(0, claimed(&rig, .insert));
+        try testing.expect(claimed(&rig, .f8) != 0);
+        rig.keybinds.setTyping(false);
+
+        insert.setConsume(false);
+        try testing.expectEqual(0, claimed(&rig, .insert));
+        insert.setConsume(true);
+        try insert.rebind(.one(.{ .key = .f10 }));
+        try testing.expectEqual(0, claimed(&rig, .insert));
+        try testing.expect(claimed(&rig, .f10) != 0);
+
+        rig.keybinds.setPaused(true);
+        try testing.expect(!rig.blocker.any_claimed.load(.acquire));
+        rig.keybinds.setPaused(false);
+
+        insert.unbind();
+        try testing.expectEqual(0, claimed(&rig, .f10));
     }
 
     test "unconsumed and typing" {

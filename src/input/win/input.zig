@@ -74,6 +74,29 @@ pub fn vkOf(key: Key) u8 {
     return vk_codes.get(key);
 }
 
+/// Any key's, controller buttons included, for polling. Generic Shift, Ctrl and Alt are the left ones.
+pub fn keyOfVk(vk: u8) ?Key {
+    if (keyOf(vk, 0)) |key| return key;
+    for (std.enums.values(input.PadButton)) |b| if (vkOf(b.key()) == vk) return b.key();
+    return null;
+}
+
+/// A raw input record's key, from its `VKey`, `MakeCode` and `Flags`.
+pub fn keyOfRaw(vk: u16, make: u16, e0: bool) ?Key {
+    if (vk >= 256) return null;
+    return keyOf(vk, (@as(isize, make & 0xFF) << 16) | (if (e0) @as(isize, 1) << 24 else 0));
+}
+
+/// From the hardware, whatever the messages have got to.
+pub fn modsNow() input.Mods {
+    const down = struct {
+        fn f(vk: i32) bool {
+            return win.GetAsyncKeyState(vk) < 0;
+        }
+    }.f;
+    return .{ .ctrl = down(VK_CONTROL), .shift = down(VK_SHIFT), .alt = down(VK_MENU), .super = down(VK_LWIN) or down(VK_RWIN) };
+}
+
 /// Generic Shift/Ctrl/Alt get a side, and extended Enter is the keypad's.
 pub fn keyOf(wparam: usize, lparam: isize) ?Key {
     const vk: u8 = @truncate(wparam);

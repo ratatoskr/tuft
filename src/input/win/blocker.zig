@@ -123,11 +123,20 @@ pub fn captureChanged(self: *Win32, taken: Channels, returned: Channels) void {
     if (returned.contains(.mouse_motion)) self.restoreClip();
 }
 
-/// Window thread. Fully hidden raw input goes to `DefWindowProc`, which frees it.
+/// Window thread. Fully hidden raw input goes to `DefWindowProc`, which frees it, as does a
+/// hidden key's.
 pub fn hideMessage(self: *Win32, m: *const tuft_window.Message) ?isize {
     if (m.msg != win.WM_INPUT) return null;
     const device = raw_input.deviceOf(m.lparam) orelse return null;
-    if (!raw_input.hidesAll(device, self.blocker.hidden())) return null;
+    if (raw_input.hidesAll(device, self.blocker.hidden())) return tuft_window.defaultProc(m);
+    if (device != .keyboard or Blocker.isBypassing() or !self.anyKeyHidden()) return null;
+    var buf: [raw_input.max_record_size]u8 align(8) = undefined;
+    const record = blk: {
+        const bypass = Blocker.Bypass.begin();
+        defer bypass.end();
+        break :blk raw_input.read(m.lparam, &buf) orelse return null;
+    };
+    if (!self.rawKeyHidden(record)) return null;
     return tuft_window.defaultProc(m);
 }
 
@@ -287,20 +296,44 @@ pub fn extra(self: *const Win32) raw_input.Extra {
     return .{ .buttons = self.blocker.hiddenButtons(), .wheel = self.blocker.hidesWheel() };
 }
 
+/// Consumed, so not counting keybinds' claims.
 pub fn isKeyHidden(self: *const Win32, key: @import("../root.zig").Key) bool {
-    return self.vkHidden(@import("input.zig").vkOf(key));
+    return self.consumedVk(@import("input.zig").vkOf(key));
 }
 
 pub fn anyKeyHidden(self: *const Win32) bool {
     for (&self.hidden_keys) |*bits| if (bits.load(.acquire) != 0) return true;
-    return false;
+    return self.blocker.anyClaimed();
+}
+
+/// The modifiers held now, from the hardware. Any thread.
+pub fn modsNow(_: *const Win32) @import("../root.zig").Mods {
+    const bypass = Blocker.Bypass.begin();
+    defer bypass.end();
+    return @import("input.zig").modsNow();
 }
 
 pub fn isVkHidden(self: *const Win32, vk: u8) bool {
     return self.vkHidden(vk);
 }
 
+/// Consumed, or a keybind's press the keybinds haven't seen yet.
 fn vkHidden(self: *const Win32, vk: u8) bool {
+    if (self.consumedVk(vk)) return true;
+    const key = @import("input.zig").keyOfVk(vk) orelse return false;
+    return self.blocker.claims(key);
+}
+
+/// A keyboard record for a hidden key. A press goes by keybinds too, since raw input comes before
+/// the messages they see, but a release only by what's consumed, so the game never misses one.
+fn rawKeyHidden(self: *const Win32, record: []const u8) bool {
+    if (Blocker.isBypassing()) return false;
+    const k = raw_input.keyboardKey(record) orelse return false;
+    if (self.consumedVk(@import("input.zig").vkOf(k.key))) return true;
+    return !k.up and self.blocker.claims(k.key);
+}
+
+fn consumedVk(self: *const Win32, vk: u8) bool {
     return self.hidden_keys[vk / 64].load(.acquire) & (@as(u64, 1) << @intCast(vk % 64)) != 0;
 }
 
@@ -414,7 +447,10 @@ fn getRawInputBuffer(self: *Win32, h: *hook.TypedHook(RawInputBufferFn), data: ?
     self.held_lock.lock();
     defer self.held_lock.unlock();
     var records: raw_input.Records = .{ .data = buffer, .left = kept };
-    while (records.next()) |record| self.raw_buffer.observe(record);
+    while (records.next()) |record| {
+        if (self.rawKeyHidden(record)) raw_input.blankKey(record);
+        self.raw_buffer.observe(record);
+    }
     return kept + self.pending_buffer.appendReleases(buffer[0..size.*], records.offset);
 }
 
@@ -422,7 +458,9 @@ fn getRawInputData(self: *Win32, h: *hook.TypedHook(RawInputDataFn), handle: ?*a
     if (@intFromPtr(handle) != self.syntheticHandle() or self.synthetic_len == 0) {
         const len = h.original()(handle, command, data, size, header_size);
         if (command == raw_input.RID_INPUT and len != std.math.maxInt(u32) and data != null) {
-            raw_input.strip(@as([*]u8, @ptrCast(data.?))[0..len], self.blocker.hidden(), self.extra());
+            const record = @as([*]u8, @ptrCast(data.?))[0..len];
+            raw_input.strip(record, self.blocker.hidden(), self.extra());
+            if (self.rawKeyHidden(record)) raw_input.blankKey(record);
         }
         return len;
     }

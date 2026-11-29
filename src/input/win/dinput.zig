@@ -344,13 +344,23 @@ const tests = struct {
         std.mem.writeInt(u32, buf[12..16], sequence, .little);
     }
 
+    var no_claims: @import("../Blocker.zig") = undefined;
+
+    /// Nothing consumed, and no keybinds' claims.
+    fn unclaimed(owner: *Win32) void {
+        owner.hidden_keys = @splat(.init(0));
+        no_claims.claimed = @splat(.init(0));
+        no_claims.any_claimed = .init(false);
+        owner.blocker = &no_claims;
+    }
+
     fn hiding(owner: *Win32, channels: Channels) Hidden {
         return .{ .channels = channels, .owner = owner };
     }
 
     test "mouse state idle" {
         var owner: Win32 = undefined;
-        owner.hidden_keys = @splat(.init(0));
+        unclaimed(&owner);
         const full: [20]u8 = @splat(0x7F);
         var state = full;
         stripState(.mouse, &state, hiding(&owner, .initOne(.mouse_buttons)));
@@ -372,7 +382,7 @@ const tests = struct {
 
     test "keyboard state up" {
         var owner: Win32 = undefined;
-        owner.hidden_keys = @splat(.init(0));
+        unclaimed(&owner);
         var state: [256]u8 = @splat(0x80);
         stripState(.keyboard, &state, hiding(&owner, .initOne(.keyboard)));
         try testing.expectEqualSlices(u8, &@as([256]u8, @splat(0)), &state);
@@ -388,7 +398,7 @@ const tests = struct {
 
     test "buffered reads filtered" {
         var owner: Win32 = undefined;
-        owner.hidden_keys = @splat(.init(0));
+        unclaimed(&owner);
         const size = 24; // with uAppData, as on x64
         var events: [4 * size]u8 = undefined;
         event(events[0..size], 0, 5, 1); // X
@@ -417,7 +427,7 @@ const tests = struct {
         try hook.init(testing.allocator);
         defer hook.deinit();
         var owner: Win32 = undefined;
-        owner.hidden_keys = @splat(.init(0));
+        unclaimed(&owner);
         const self = try create(testing.allocator, &owner);
         defer self.destroy(testing.allocator);
 
