@@ -257,6 +257,64 @@ pub const TreeNode = struct {
     }
 };
 
+pub const PickOptions = struct {
+    /// Shown as picked
+    picked: bool = false,
+    /// Nothing under it, so no arrow
+    leaf: bool = false,
+    /// Open the first time it's shown
+    open_at_first: bool = false,
+    /// Open or not, for a tree that keeps that itself. Null leaves it to ImGui.
+    open: ?bool = null,
+    /// Greyed, like something hidden or switched off
+    dim: bool = false,
+    /// Room for buttons drawn over the row after it
+    overlap: bool = false,
+    /// What's under it isn't indented as a tree, so there's nothing to `end`
+    flat: bool = false,
+};
+
+pub const PickNode = struct {
+    /// Showing what's under it
+    open: bool,
+    /// Clicked to pick it, not on its arrow
+    clicked: bool,
+    /// Opened or closed this frame
+    toggled: bool,
+    pushed: bool,
+
+    /// After what's under it, if it's open.
+    pub fn end(self: PickNode) void {
+        if (self.pushed) raw("ImGui_TreePop")();
+    }
+};
+
+/// A tree row that can be picked: clicking it picks it, its arrow or a double-click opens it.
+/// Rows under it go between it and `end`.
+pub fn pickNode(label: [:0]const u8, options: PickOptions) PickNode {
+    var bits: c.ImGuiTreeNodeFlags = c.ImGuiTreeNodeFlags_SpanAvailWidth;
+    if (options.leaf) {
+        bits |= c.ImGuiTreeNodeFlags_Leaf | c.ImGuiTreeNodeFlags_NoTreePushOnOpen;
+    } else {
+        bits |= c.ImGuiTreeNodeFlags_OpenOnArrow | c.ImGuiTreeNodeFlags_OpenOnDoubleClick;
+    }
+    if (options.flat) bits |= c.ImGuiTreeNodeFlags_NoTreePushOnOpen;
+    if (options.picked) bits |= c.ImGuiTreeNodeFlags_Selected;
+    if (options.open_at_first) bits |= c.ImGuiTreeNodeFlags_DefaultOpen;
+    if (options.overlap) bits |= c.ImGuiTreeNodeFlags_AllowOverlap;
+    if (options.open) |o| raw("ImGui_SetNextItemOpen")(o, c.ImGuiCond_Always);
+    if (options.dim) raw("ImGui_PushStyleColorImVec4")(c.ImGuiCol_Text, raw("ImGui_GetStyleColorVec4")(c.ImGuiCol_TextDisabled).*);
+    const open = raw("ImGui_TreeNodeEx")(str(label), bits);
+    if (options.dim) raw("ImGui_PopStyleColor")();
+    const toggled = raw("ImGui_IsItemToggledOpen")();
+    return .{
+        .open = open and !options.leaf,
+        .clicked = raw("ImGui_IsItemClicked")() and !toggled,
+        .toggled = toggled,
+        .pushed = open and !options.leaf and !options.flat,
+    };
+}
+
 /// Hides what follows while collapsed. No `end`.
 pub fn collapsingHeader(label: [:0]const u8, default_open: bool) bool {
     return raw("ImGui_CollapsingHeader")(str(label), if (default_open) c.ImGuiTreeNodeFlags_DefaultOpen else 0);
