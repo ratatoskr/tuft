@@ -5,6 +5,7 @@ const std = @import("std");
 const native = @import("native.zig").native;
 
 pub const atomic = @import("atomic.zig");
+pub const log = @import("log.zig");
 pub const meta = @import("meta.zig");
 pub const insn = @import("insn.zig");
 pub const relocate = @import("relocate.zig");

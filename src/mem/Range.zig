@@ -4,6 +4,7 @@ const std = @import("std");
 
 const sys = @import("tuft_sys");
 const log = std.log.scoped(.tuft_mem);
+const trace = @import("tuft_arch").log.scoped(.tuft_mem);
 const addr_digits = std.fmt.comptimePrint("{d}", .{@sizeOf(usize) * 2});
 
 const address = @import("Address.zig");
@@ -128,7 +129,8 @@ pub fn Generic(comptime Hooks: type) type {
             });
             return switch (outcome) {
                 .found => blk: {
-                    log.info("{s}: 0x{x:0>" ++ addr_digits ++ "}", .{ name, found });
+                    // Where it matched. A sig's own steps can lead on from here, and it says where to
+                    trace.trace("{s}: matched at 0x{x:0>" ++ addr_digits ++ "}", .{ name, found });
                     break :blk self.result(found);
                 },
                 .not_found => blk: {

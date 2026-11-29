@@ -18,6 +18,7 @@ pub const CpuContext = arch.CpuContext;
 pub const Timing = @import("Timing.zig");
 
 const log = std.log.scoped(.tuft_hook);
+const trace = @import("tuft_arch").log.scoped(.tuft_hook);
 
 /// Longest patch a hook writes over its target.
 const max_patch_len = @max(arch.near_jmp_len, arch.abs_jmp_len);
@@ -310,7 +311,7 @@ pub fn enable(self: *Hook) !void {
         // One atomic store, so no need to stop threads
         if (!try memory.swapPointer(self.target_addr, self.trampoline_addr, self.detour_addr)) return error.TargetModified;
         self.state = .enabled;
-        log.debug("Enabled slot hook for 0x{x}", .{self.target_addr});
+        trace.trace("Enabled slot hook for 0x{x}", .{self.target_addr});
         return;
     }
     // Nothing that could take a lock while frozen: no logging, allocating or page protection (games hook it)
@@ -326,7 +327,7 @@ pub fn enable(self: *Hook) !void {
         unlocked.write(self.target_addr, self.patch_bytes[0..self.patch_len]);
         self.state = .enabled;
     }
-    log.debug("Enabled hook for target 0x{x}", .{self.target_addr});
+    trace.trace("Enabled hook for target 0x{x}", .{self.target_addr});
 }
 
 /// Orphans the hook instead if another hook patched over ours.
@@ -334,7 +335,7 @@ pub fn disable(self: *Hook) !void {
     if (self.state != .enabled) return;
     if (self.mode == .slot and try memory.swapPointer(self.target_addr, self.detour_addr, self.trampoline_addr)) {
         self.state = .disabled;
-        log.debug("Disabled slot hook for 0x{x}", .{self.target_addr});
+        trace.trace("Disabled slot hook for 0x{x}", .{self.target_addr});
         return;
     }
     // Same as `enable`, no logging or page protection while threads are frozen
@@ -358,7 +359,7 @@ pub fn disable(self: *Hook) !void {
     if (self.state == .orphaned) {
         log.warn("Hook for target 0x{x} was patched over by someone else; orphaning it", .{self.target_addr});
     } else {
-        log.debug("Disabled hook for target 0x{x}", .{self.target_addr});
+        trace.trace("Disabled hook for target 0x{x}", .{self.target_addr});
     }
 }
 
@@ -397,7 +398,7 @@ pub fn destroy(self: *Hook) void {
     }
     alloc.destroy(self);
 
-    log.debug("Destroyed hook for target 0x{x}", .{target_addr});
+    trace.trace("Destroyed hook for target 0x{x}", .{target_addr});
 }
 
 pub fn original(self: *const Hook, comptime T: type) T {
@@ -508,10 +509,10 @@ fn prepare(self: *Hook, target_addr: usize, stub_size: usize, place: Placement, 
 fn prepareAt(self: *Hook, target_addr: usize, placed: Placement, entry: usize, tramp_base: usize, tramp_buf: []u8, replace: u8) !void {
     var place = placed;
     const mode = modeOf(&place);
-    log.debug("Preparing {t} hook for target 0x{x} (code at 0x{x})", .{ mode, target_addr, @intFromPtr(place.code.ptr) });
+    trace.trace("Preparing {t} hook for target 0x{x} (code at 0x{x})", .{ mode, target_addr, @intFromPtr(place.code.ptr) });
 
     const rel = try relocate.buildTrampoline(target_addr, @max(place.jumpLen(), replace), tramp_base, tramp_buf);
-    log.debug("Stole {} bytes at 0x{x}; trampoline at 0x{x} ({} bytes)", .{ rel.stolen_len, target_addr, tramp_base, rel.trampoline_len });
+    trace.trace("Stole {} bytes at 0x{x}; trampoline at 0x{x} ({} bytes)", .{ rel.stolen_len, target_addr, tramp_base, rel.trampoline_len });
     const targeted = if (replace > 0) replace else rel.firstLen();
     const resume_offset = rel.after(targeted) orelse return error.SplitsInstruction;
     const resume_addr = if (targeted == rel.stolen_len) target_addr + rel.stolen_len else tramp_base + resume_offset;

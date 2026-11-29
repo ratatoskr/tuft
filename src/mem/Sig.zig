@@ -16,6 +16,7 @@ const functions = @import("functions.zig");
 const sys = @import("tuft_sys");
 
 const log = std.log.scoped(.tuft_mem);
+const addr_digits = std.fmt.comptimePrint("{d}", .{@sizeOf(usize) * 2});
 
 /// Has to match exactly once, unless `first_match`, then `resolve` runs from the match.
 pattern: []const u8 = "",
@@ -58,7 +59,7 @@ pub fn locateWith(self: Sig, name: []const u8, allowed: Sources) Address {
     // The copy it was found in last time first, so a hooked sig doesn't rescan live memory every run
     if (self.cachedSource(use)) |source| {
         const match = self.findIn(name, source);
-        if (match.unwrap()) |at| return self.fromIn(name, at, source) else |_| {}
+        if (match.unwrap()) |at| return logged(name, self.fromIn(name, at, source)) else |_| {}
     }
     var last: ?Address = null;
     for (AddressSource.order) |source| {
@@ -76,9 +77,15 @@ pub fn locateWith(self: Sig, name: []const u8, allowed: Sources) Address {
                 continue;
             },
         };
-        return self.fromIn(name, at, source);
+        return logged(name, self.fromIn(name, at, source));
     }
     return last orelse .fail(error.PatternNotFound);
+}
+
+/// Where it leads, once its steps are done, like a `Rip` call's target rather than the call.
+fn logged(name: []const u8, out: Address) Address {
+    if (out.unwrap()) |at| log.info("{s}: 0x{x:0>" ++ addr_digits ++ "}", .{ name, at }) else |_| {}
+    return out;
 }
 
 /// A copy past live that the scan cache says it was found in, if `use` allows it.
