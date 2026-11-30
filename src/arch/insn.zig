@@ -69,8 +69,10 @@ fn disassembleBytes(bytes: []const u8, out: *Decoded) error{DisassemblyFailed}!v
 
 fn disassembleIn(bytes: []const u8, out: *Decoded, m: Mode) error{DisassemblyFailed}!void {
     var decoder: zydis.ZydisDecoder = undefined;
-    const mode: c_uint = if (m == .x64) zydis.ZYDIS_MACHINE_MODE_LONG_64 else zydis.ZYDIS_MACHINE_MODE_LEGACY_32;
-    const stack: c_uint = if (m == .x64) zydis.ZYDIS_STACK_WIDTH_64 else zydis.ZYDIS_STACK_WIDTH_32;
+    // Its parameters' own types, which are c_int or c_uint by ABI
+    const params = @typeInfo(@TypeOf(zydis.ZydisDecoderInit)).@"fn".param_types;
+    const mode: params[1].? = if (m == .x64) zydis.ZYDIS_MACHINE_MODE_LONG_64 else zydis.ZYDIS_MACHINE_MODE_LEGACY_32;
+    const stack: params[2].? = if (m == .x64) zydis.ZYDIS_STACK_WIDTH_64 else zydis.ZYDIS_STACK_WIDTH_32;
     if (failed(zydis.ZydisDecoderInit(&decoder, mode, stack))) return error.DisassemblyFailed;
     const status = zydis.ZydisDecoderDecodeFull(&decoder, bytes.ptr, bytes.len, &out.insn, &out.operands);
     if (failed(status)) return error.DisassemblyFailed;
@@ -472,9 +474,11 @@ const tests = struct {
         try testing.expectEqual(0x405678, (try absoluteOf(&load, 0x1000, .x86)).?);
         // On x64 it's rip-relative: from the next instruction at 0x1006
         try testing.expectEqual(0x1006 + 0x405678, (try absoluteOf(&load, 0x1000, .x64)).?);
-        // mov rax, 0x140001000
-        const wide = [_]u8{ 0x48, 0xB8, 0x00, 0x10, 0x00, 0x40, 0x01, 0x00, 0x00, 0x00 };
-        try testing.expectEqual(0x140001000, (try absoluteOf(&wide, 0x1000, .x64)).?);
+        // mov rax, 0x140001000, which only a 64-bit usize holds
+        if (is64) {
+            const wide = [_]u8{ 0x48, 0xB8, 0x00, 0x10, 0x00, 0x40, 0x01, 0x00, 0x00, 0x00 };
+            try testing.expectEqual(0x140001000, (try absoluteOf(&wide, 0x1000, .x64)).?);
+        }
         // xor eax, eax uses none
         try testing.expectEqual(null, try absoluteOf(&.{ 0x31, 0xC0 }, 0x1000, .x86));
         // A call is a branch, not an address it uses
