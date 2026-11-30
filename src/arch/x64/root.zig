@@ -59,20 +59,122 @@ pub fn encodeIndirectCall(cell_addr: usize) [26]u8 {
     return out;
 }
 
-pub const fn_stub_size = 47;
+/// Room for the fn stub, its slots and its unwind info.
+pub const fn_stub_size = 320;
+/// Stack args a fn stub passes on, past the four in registers.
+pub const fn_stub_stack_slots = 16;
 
-/// Only touches R10/R11, volatile and never args.
-pub fn writeFnStub(dest: *[fn_stub_size]u8, value: usize, tls: arch.TlsSlot, entry: usize) void {
+// Calls the detour on a copy of the stack args, keeping every volatile register but RAX and XMM0
+comptime {
+    asm (
+        \\.text
+        \\.intel_syntax noprefix
+        \\.global tuft_x64_fn_start
+        \\.global tuft_x64_fn_slots
+        \\.global tuft_x64_fn_end
+        \\tuft_x64_fn_start:
+        \\push rbp
+        \\mov rbp, rsp
+        \\push rcx; push rdx; push r8; push r9; push r10; push r11
+        \\sub rsp, 96
+        \\movdqu [rsp + 16], xmm1; movdqu [rsp + 32], xmm2
+        \\movdqu [rsp + 48], xmm3; movdqu [rsp + 64], xmm4
+        \\movdqu [rsp + 80], xmm5
+        \\lea r11, [rip + tuft_x64_fn_slots]
+        \\mov r10, [r11 + 16]
+        \\mov r10, qword ptr gs:[r10]
+        \\add r10, [r11 + 24]
+        \\mov r10, [r10]
+        \\add r10, [r11 + 32]
+        \\mov r11, [r11]
+        \\mov [r10], r11
+        \\mov r11, [rbp + 8]
+        \\mov [r10 + 8], r11
+        \\sub rsp, 160
+        // As many stack args as it takes, and there's stack above them
+        \\mov r10, qword ptr gs:[8]
+        \\lea r11, [rbp + 48]
+        \\xor eax, eax
+        \\sub r10, r11
+        \\jbe .Ltuft_x64_fn_call
+        \\shr r10, 3
+        \\cmp r10, [rip + tuft_x64_fn_slots + 40]
+        \\jbe .Ltuft_x64_fn_copy
+        \\mov r10, [rip + tuft_x64_fn_slots + 40]
+        \\.Ltuft_x64_fn_copy:
+        \\cmp rax, r10
+        \\jae .Ltuft_x64_fn_call
+        \\mov r11, [rbp + 48 + rax * 8]
+        \\mov [rsp + 32 + rax * 8], r11
+        \\inc rax
+        \\jmp .Ltuft_x64_fn_copy
+        \\.Ltuft_x64_fn_call:
+        \\call qword ptr [rip + tuft_x64_fn_slots + 8]
+        \\lea rsp, [rbp - 144]
+        \\movdqu xmm1, [rsp + 16]; movdqu xmm2, [rsp + 32]
+        \\movdqu xmm3, [rsp + 48]; movdqu xmm4, [rsp + 64]
+        \\movdqu xmm5, [rsp + 80]
+        \\add rsp, 96
+        \\pop r11; pop r10; pop r9; pop r8; pop rdx; pop rcx
+        \\pop rbp
+        \\ret
+        \\.p2align 3
+        \\tuft_x64_fn_slots:
+        \\.quad 0                   // value
+        \\.quad 0                   // entry
+        \\.quad 0                   // TLS array's offset in the TEB
+        \\.quad 0                   // index * 8
+        \\.quad 0                   // offset
+        \\.quad 0                   // stack args
+        \\tuft_x64_fn_end:
+        \\.att_syntax prefix
+    );
+}
+
+extern const tuft_x64_fn_start: anyopaque;
+extern const tuft_x64_fn_slots: anyopaque;
+extern const tuft_x64_fn_end: anyopaque;
+
+const RuntimeFunction = extern struct { begin: u32, end: u32, unwind: u32 };
+
+extern "kernel32" fn RtlAddFunctionTable(table: [*]RuntimeFunction, count: u32, base: u64) callconv(.winapi) u8;
+extern "kernel32" fn RtlDeleteFunctionTable(table: [*]RuntimeFunction) callconv(.winapi) u8;
+
+/// `push rbp; mov rbp, rsp`, so the frame's found from RBP.
+const fn_unwind_info = [8]u8{ 0x01, 0x04, 0x02, 0x05, 0x04, 0x03, 0x01, 0x50 };
+
+/// Where the slots, unwind info and its table go in a stub. The code ends at the slots.
+fn fnStubLayout() struct { slots: usize, unwind: usize, table: usize } {
+    const start = @intFromPtr(&tuft_x64_fn_start);
+    const unwind = std.mem.alignForward(usize, @intFromPtr(&tuft_x64_fn_end) - start, 4);
+    return .{ .slots = @intFromPtr(&tuft_x64_fn_slots) - start, .unwind = unwind, .table = unwind + fn_unwind_info.len };
+}
+
+/// Stores `value` and the caller's return address in the thread-locals, then calls `entry` keeping
+/// the volatile registers. `dest` must be where it runs; `releaseFnStub` before it's freed.
+pub fn writeFnStub(dest: *[fn_stub_size]u8, value: usize, tls: arch.TlsSlot, entry: usize, stack_slots: u32) void {
     std.debug.assert(tls.segment == .gs);
-    dest[0..2].* = .{ 0x49, 0xBA };
-    std.mem.writeInt(u64, dest[2..10], value, .little);
-    dest[10..15].* = .{ 0x65, 0x4C, 0x8B, 0x1C, 0x25 };
-    std.mem.writeInt(u32, dest[15..19], tls.array_offset, .little);
-    dest[19..22].* = .{ 0x4D, 0x8B, 0x9B };
-    std.mem.writeInt(u32, dest[22..26], tls.index * 8, .little);
-    dest[26..29].* = .{ 0x4D, 0x89, 0x93 };
-    std.mem.writeInt(u32, dest[29..33], tls.offset, .little);
-    dest[33..47].* = encodeAbsJmp(entry);
+    const l = fnStubLayout();
+    std.debug.assert(l.table + @sizeOf(RuntimeFunction) <= fn_stub_size);
+    const template: [*]const u8 = @ptrCast(&tuft_x64_fn_start);
+    @memcpy(dest[0..l.unwind], template[0..l.unwind]);
+    const slots = dest[l.slots..];
+    std.mem.writeInt(u64, slots[0..8], value, .little);
+    std.mem.writeInt(u64, slots[8..16], entry, .little);
+    std.mem.writeInt(u64, slots[16..24], tls.array_offset, .little);
+    std.mem.writeInt(u64, slots[24..32], tls.index * 8, .little);
+    std.mem.writeInt(u64, slots[32..40], tls.offset, .little);
+    std.mem.writeInt(u64, slots[40..48], @min(stack_slots, fn_stub_stack_slots), .little);
+    dest[l.unwind..][0..fn_unwind_info.len].* = fn_unwind_info;
+    const table: *RuntimeFunction = @ptrCast(@alignCast(&dest[l.table]));
+    table.* = .{ .begin = 0, .end = @intCast(l.slots), .unwind = @intCast(l.unwind) };
+    _ = RtlAddFunctionTable(@ptrCast(table), 1, @intFromPtr(dest));
+}
+
+/// Takes the stub's unwind info back out, before its memory goes.
+pub fn releaseFnStub(dest: *[fn_stub_size]u8) void {
+    const l = fnStubLayout();
+    _ = RtlDeleteFunctionTable(@ptrCast(@alignCast(&dest[l.table])));
 }
 
 // Module-level asm so it's always emitted. `writeMidStub` copies it
@@ -156,6 +258,69 @@ pub fn writeMidStub(dest: []u8, context: usize, router: usize) void {
 /// For the arch tests.
 pub const tests = struct {
     pub const changed_arg = 41;
+
+    /// A detour that trashes every volatile register, giving 7.
+    pub fn trashVolatiles() callconv(.naked) void {
+        asm volatile (
+            \\.intel_syntax noprefix
+            \\mov rcx, -1; mov rdx, -1; mov r8, -1; mov r9, -1; mov r10, -1; mov r11, -1
+            \\pcmpeqd xmm1, xmm1; pcmpeqd xmm2, xmm2; pcmpeqd xmm3, xmm3
+            \\pcmpeqd xmm4, xmm4; pcmpeqd xmm5, xmm5
+            \\mov eax, 7
+            \\ret
+        );
+    }
+
+    /// A bit for each volatile register calling `f` didn't keep.
+    pub fn changedAcross(f: usize) u32 {
+        const call: *const fn (usize) callconv(.c) u32 = @ptrCast(&markedCall);
+        return call(f);
+    }
+
+    /// Calls `f` with marks in the volatile registers, giving a bit for each it didn't keep.
+    fn markedCall(f: usize) callconv(.naked) u32 {
+        _ = f;
+        asm volatile (
+            \\.intel_syntax noprefix
+            \\push rbx
+            \\mov rax, rcx
+            \\mov ebx, 0x21; movq xmm1, rbx; inc ebx; movq xmm2, rbx; inc ebx; movq xmm3, rbx
+            \\inc ebx; movq xmm4, rbx; inc ebx; movq xmm5, rbx
+            \\mov ecx, 0x11; mov edx, 0x12; mov r8d, 0x13; mov r9d, 0x14; mov r10d, 0x15; mov r11d, 0x16
+            \\sub rsp, 32
+            \\call rax
+            \\add rsp, 32
+            \\xor eax, eax
+            \\cmp rcx, 0x11; setne bl; movzx ebx, bl; or eax, ebx
+            \\cmp rdx, 0x12; setne bl; movzx ebx, bl; shl ebx, 1; or eax, ebx
+            \\cmp r8, 0x13; setne bl; movzx ebx, bl; shl ebx, 2; or eax, ebx
+            \\cmp r9, 0x14; setne bl; movzx ebx, bl; shl ebx, 3; or eax, ebx
+            \\cmp r10, 0x15; setne bl; movzx ebx, bl; shl ebx, 4; or eax, ebx
+            \\cmp r11, 0x16; setne bl; movzx ebx, bl; shl ebx, 5; or eax, ebx
+            \\movq rcx, xmm1; cmp rcx, 0x21; setne bl; movzx ebx, bl; shl ebx, 6; or eax, ebx
+            \\movq rcx, xmm2; cmp rcx, 0x22; setne bl; movzx ebx, bl; shl ebx, 7; or eax, ebx
+            \\movq rcx, xmm3; cmp rcx, 0x23; setne bl; movzx ebx, bl; shl ebx, 8; or eax, ebx
+            \\movq rcx, xmm4; cmp rcx, 0x24; setne bl; movzx ebx, bl; shl ebx, 9; or eax, ebx
+            \\movq rcx, xmm5; cmp rcx, 0x25; setne bl; movzx ebx, bl; shl ebx, 10; or eax, ebx
+            \\pop rbx
+            \\ret
+        );
+    }
+
+    extern "kernel32" fn RtlLookupFunctionEntry(pc: u64, base: *u64, history: ?*anyopaque) callconv(.winapi) ?*anyopaque;
+
+    extern "kernel32" fn RtlCaptureStackBackTrace(skip: u32, count: u32, frames: [*]usize, hash: ?*u32) callconv(.winapi) u16;
+
+    /// Return addresses up the stack, found the way exceptions unwind.
+    pub fn backtrace(frames: []usize) []usize {
+        return frames[0..RtlCaptureStackBackTrace(0, @intCast(frames.len), frames.ptr, null)];
+    }
+
+    /// Whether unwinding finds the code at `pc`.
+    pub fn unwindsAt(pc: usize) bool {
+        var base: u64 = 0;
+        return RtlLookupFunctionEntry(pc, &base, null) != null;
+    }
 
     pub noinline fn returnFirstArg(a: u64) callconv(.c) u64 {
         var x = a;

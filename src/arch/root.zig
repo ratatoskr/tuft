@@ -70,10 +70,20 @@ pub const TlsSlot = struct {
 };
 
 pub const fn_stub_size = native.fn_stub_size;
+/// Stack arg slots a fn stub passes on, past any in registers.
+pub const fn_stub_stack_slots = native.fn_stub_stack_slots;
+/// For a detour whose stack args aren't known: it's passed as many as fit.
+pub const unknown_stack_slots = std.math.maxInt(u32);
 
-/// Stores `value` in the thread-local at `tls`, then jumps to `entry`. `dest` must be where it runs.
-pub fn writeFnStub(dest: *[fn_stub_size]u8, value: usize, tls: TlsSlot, entry: usize) void {
-    native.writeFnStub(dest, value, tls, entry);
+/// Publishes `value` and the caller at `tls`, then calls `entry` keeping the volatile registers.
+/// `stack_slots` is how many stack args to pass on, or `unknown_stack_slots`.
+pub fn writeFnStub(dest: *[fn_stub_size]u8, value: usize, tls: TlsSlot, entry: usize, stack_slots: u32) void {
+    native.writeFnStub(dest, value, tls, entry, stack_slots);
+}
+
+/// Before a fn stub's memory is freed.
+pub fn releaseFnStub(dest: *[fn_stub_size]u8) void {
+    native.releaseFnStub(dest);
 }
 
 /// Gets the registers, which it can change. Returns where to resume.

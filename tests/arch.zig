@@ -23,20 +23,116 @@ const stub_tests = struct {
         try std.testing.expectEqual(42, f(41));
     }
 
-    threadlocal var published: usize = 0;
+    /// The value and the caller, as the fn stub publishes them.
+    threadlocal var published: [2]usize = .{ 0, 0 };
 
     fn readPublished(x: u32) callconv(.c) usize {
-        return published + x;
+        return published[0] + x;
     }
 
     test "fn stub publishes value" {
         const page = try memory.pages.allocAny(arch.fn_stub_size);
         defer memory.pages.free(page);
-        arch.writeFnStub(page[0..arch.fn_stub_size], 0x1000, try sys.tls.locate(&published), @intFromPtr(&readPublished));
+        arch.writeFnStub(page[0..arch.fn_stub_size], 0x1000, try sys.tls.locate(&published), @intFromPtr(&readPublished), arch.unknown_stack_slots);
+        defer arch.releaseFnStub(page[0..arch.fn_stub_size]);
 
         const f: *const fn (u32) callconv(.c) usize = @ptrCast(page.ptr);
         try std.testing.expectEqual(0x1007, f(7));
-        try std.testing.expectEqual(0x1000, published);
+        try std.testing.expectEqual(0x1000, published[0]);
+        try std.testing.expect(published[1] != 0);
+    }
+
+    test "fn stub keeps the volatile registers the return doesn't use" {
+        const page = try memory.pages.allocAny(arch.fn_stub_size);
+        defer memory.pages.free(page);
+        const stub = page[0..arch.fn_stub_size];
+        arch.writeFnStub(stub, 0x1000, try sys.tls.locate(&published), @intFromPtr(&arch.testing.trashVolatiles), 0);
+        defer arch.releaseFnStub(stub);
+        try std.testing.expectEqual(0, arch.testing.changedAcross(@intFromPtr(page.ptr)));
+    }
+
+    fn sumMany(a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32) callconv(.c) u32 {
+        return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + @as(u32, @intCast(published[0]));
+    }
+
+    test "fn stub passes stack args on" {
+        const page = try memory.pages.allocAny(arch.fn_stub_size);
+        defer memory.pages.free(page);
+        const stub = page[0..arch.fn_stub_size];
+        arch.writeFnStub(stub, 100, try sys.tls.locate(&published), @intFromPtr(&sumMany), arch.unknown_stack_slots);
+        defer arch.releaseFnStub(stub);
+        const f: *const @TypeOf(sumMany) = @ptrCast(page.ptr);
+        try std.testing.expectEqual(1 + 4 + 9 + 16 + 25 + 36 + 49 + 100, f(1, 2, 3, 4, 5, 6, 7));
+    }
+
+    fn sumStd(a: u32, b: u32, c: u32) callconv(if (@import("builtin").cpu.arch == .x86) .{ .x86_stdcall = .{} } else .c) u32 {
+        return a + b + c;
+    }
+
+    test "fn stub pops what a stdcall detour pops" {
+        if (@import("builtin").cpu.arch == .x86) {
+            const page = try memory.pages.allocAny(arch.fn_stub_size);
+            defer memory.pages.free(page);
+            const stub = page[0..arch.fn_stub_size];
+            arch.writeFnStub(stub, 0, try sys.tls.locate(&published), @intFromPtr(&sumStd), 3);
+            defer arch.releaseFnStub(stub);
+            // Its caller's three args popped, as the original would
+            try std.testing.expectEqual(0, arch.testing.espDrift(@intFromPtr(page.ptr)));
+            const f: *const @TypeOf(sumStd) = @ptrCast(page.ptr);
+            try std.testing.expectEqual(6, f(1, 2, 3));
+        } else return error.SkipZigTest;
+    }
+
+    var walked: [32]usize = undefined;
+    var walked_len: usize = 0;
+
+    fn walk() callconv(.c) void {
+        walked_len = arch.testing.backtrace(&walked).len;
+    }
+
+    noinline fn callWalking(f: *const fn () callconv(.c) void) void {
+        f();
+        asm volatile ("");
+    }
+
+    fn nothing() callconv(.c) void {}
+
+    test "fn stub publishes where it was called from" {
+        const page = try memory.pages.allocAny(arch.fn_stub_size);
+        defer memory.pages.free(page);
+        const stub = page[0..arch.fn_stub_size];
+        arch.writeFnStub(stub, 0, try sys.tls.locate(&published), @intFromPtr(&nothing), 0);
+        defer arch.releaseFnStub(stub);
+        callWalking(@ptrCast(page.ptr));
+        const caller = @intFromPtr(&callWalking);
+        try std.testing.expect(published[1] > caller and published[1] < caller + 0x100);
+    }
+
+    test "unwinding from a detour gets past its stub to the caller" {
+        if (@import("builtin").cpu.arch == .x86_64) {
+            const page = try memory.pages.allocAny(arch.fn_stub_size);
+            defer memory.pages.free(page);
+            const stub = page[0..arch.fn_stub_size];
+            arch.writeFnStub(stub, 0, try sys.tls.locate(&published), @intFromPtr(&walk), 0);
+            defer arch.releaseFnStub(stub);
+            callWalking(@ptrCast(page.ptr));
+            const caller = @intFromPtr(&callWalking);
+            var found = false;
+            for (walked[0..walked_len]) |at| found = found or (at > caller and at < caller + 0x100);
+            try std.testing.expect(found);
+        } else return error.SkipZigTest;
+    }
+
+    test "unwinding goes through a fn stub" {
+        if (@import("builtin").cpu.arch == .x86_64) {
+            const page = try memory.pages.allocAny(arch.fn_stub_size);
+            defer memory.pages.free(page);
+            const stub = page[0..arch.fn_stub_size];
+            arch.writeFnStub(stub, 0, try sys.tls.locate(&published), @intFromPtr(&readPublished), arch.unknown_stack_slots);
+            try std.testing.expect(arch.testing.unwindsAt(@intFromPtr(page.ptr) + 8));
+            arch.releaseFnStub(stub);
+            try std.testing.expect(!arch.testing.unwindsAt(@intFromPtr(page.ptr) + 8));
+        } else return error.SkipZigTest;
     }
 
     fn route(context: usize, cpu: *arch.CpuContext) callconv(.c) usize {

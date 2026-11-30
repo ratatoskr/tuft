@@ -69,6 +69,7 @@ pub fn addressFromAny(val: anytype) usize {
 pub fn Forwarder(comptime T: type, comptime Impl: type) type {
     const info = fnInfo(T);
     const params = info.param_types;
+    comptime if (stackSlots(T) > @import("root.zig").fn_stub_stack_slots) @compileError(std.fmt.comptimePrint("{s} takes too much on the stack for a hook, which passes on {d} slots", .{ @typeName(T), @import("root.zig").fn_stub_stack_slots }));
     const R = info.return_type.?;
     const cc = info.attrs.@"callconv";
     const P = struct {
@@ -193,4 +194,18 @@ const tests = struct {
 
 test {
     _ = tests;
+}
+
+/// Stack arg slots `T` takes, for the fn stub.
+pub fn stackSlots(comptime T: anytype) u32 {
+    return comptime blk: {
+        const params = fnInfo(T).param_types;
+        var used: u32 = 0;
+        if (@import("builtin").cpu.arch == .x86_64) {
+            used = params.len -| 4;
+        } else for (params) |P| {
+            used += (@sizeOf(P.?) + 3) / 4;
+        }
+        break :blk used;
+    };
 }

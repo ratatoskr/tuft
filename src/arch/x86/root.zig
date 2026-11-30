@@ -25,20 +25,128 @@ pub fn encodeAbsJmp(to: usize) [6]u8 {
     return out;
 }
 
-pub const fn_stub_size = 27;
+/// Room for the fn stub and its slots.
+pub const fn_stub_size = 320;
+/// Stack arg bytes a fn stub passes on, in dwords.
+pub const fn_stub_stack_slots = 32;
 
-/// Only touches EAX, volatile and never an arg.
-pub fn writeFnStub(dest: *[fn_stub_size]u8, value: usize, tls: arch.TlsSlot, entry: usize) void {
-    std.debug.assert(tls.segment == .fs);
-    dest[0..2].* = .{ 0x64, 0xA1 };
-    std.mem.writeInt(u32, dest[2..6], tls.array_offset, .little);
-    dest[6..8].* = .{ 0x8B, 0x80 };
-    std.mem.writeInt(u32, dest[8..12], tls.index * 4, .little);
-    dest[12..14].* = .{ 0xC7, 0x80 };
-    std.mem.writeInt(u32, dest[14..18], tls.offset, .little);
-    std.mem.writeInt(u32, dest[18..22], value, .little);
-    dest[22..27].* = arch.encodeNearJmp(@intFromPtr(dest) + 22, entry).?;
+// Calls the detour on a copy of the stack args, keeping every volatile register but EAX and EDX
+comptime {
+    asm (
+        \\.text
+        \\.intel_syntax noprefix
+        \\.global _tuft_x86_fn_start
+        \\.global _tuft_x86_fn_slots
+        \\.global _tuft_x86_fn_end
+        \\_tuft_x86_fn_start:
+        \\push ebp
+        \\mov ebp, esp
+        \\push ecx                  // [ebp - 4]
+        \\push edx                  // [ebp - 8]
+        \\push eax                  // [ebp - 12], the entry
+        \\push eax                  // [ebp - 16], ESP before the call
+        \\sub esp, 128
+        \\movdqu [esp + 0], xmm0;   movdqu [esp + 16], xmm1
+        \\movdqu [esp + 32], xmm2;  movdqu [esp + 48], xmm3
+        \\movdqu [esp + 64], xmm4;  movdqu [esp + 80], xmm5
+        \\movdqu [esp + 96], xmm6;  movdqu [esp + 112], xmm7
+        \\call .Ltuft_x86_fn_pc
+        \\.Ltuft_x86_fn_pc:
+        \\pop eax
+        \\.att_syntax prefix
+        \\leal (_tuft_x86_fn_slots - .Ltuft_x86_fn_pc)(%eax), %eax
+        \\.intel_syntax noprefix
+        \\mov ecx, [eax + 8]
+        \\mov ecx, dword ptr fs:[ecx]
+        \\add ecx, [eax + 12]
+        \\mov ecx, [ecx]
+        \\add ecx, [eax + 16]
+        \\mov edx, [eax]
+        \\mov [ecx], edx
+        \\mov edx, [ebp + 4]
+        \\mov [ecx + 4], edx
+        \\mov edx, [eax + 4]
+        \\mov [ebp - 12], edx
+        // As many stack args as it takes, and there's stack above them, pushed last first
+        \\mov ecx, dword ptr fs:[4]
+        \\lea edx, [ebp + 8]
+        \\sub ecx, edx
+        \\ja .Ltuft_x86_fn_some
+        \\xor ecx, ecx
+        \\.Ltuft_x86_fn_some:
+        \\shr ecx, 2
+        \\cmp ecx, [eax + 20]
+        \\jbe .Ltuft_x86_fn_copy
+        \\mov ecx, [eax + 20]
+        \\.Ltuft_x86_fn_copy:
+        \\test ecx, ecx
+        \\jz .Ltuft_x86_fn_call
+        \\push dword ptr [ebp + 4 + ecx * 4]
+        \\dec ecx
+        \\jmp .Ltuft_x86_fn_copy
+        \\.Ltuft_x86_fn_call:
+        \\mov [ebp - 16], esp
+        \\mov ecx, [ebp - 4]
+        \\mov edx, [ebp - 8]
+        \\call dword ptr [ebp - 12]
+        // ECX is what the detour popped. The frame moves up that much, top down, so `ret` pops it too
+        \\mov ecx, esp
+        \\sub ecx, [ebp - 16]
+        \\movdqu xmm0, [ebp - 144]; movdqu xmm1, [ebp - 128]
+        \\movdqu xmm2, [ebp - 112]; movdqu xmm3, [ebp - 96]
+        \\movdqu xmm4, [ebp - 80];  movdqu xmm5, [ebp - 64]
+        \\movdqu xmm6, [ebp - 48];  movdqu xmm7, [ebp - 32]
+        \\mov [ebp - 12], edx
+        \\mov edx, [ebp + 4]
+        \\mov [ebp + ecx + 4], edx
+        \\mov edx, [ebp]
+        \\mov [ebp + ecx], edx
+        \\mov edx, [ebp - 4]
+        \\mov [ebp + ecx - 4], edx
+        \\mov edx, [ebp - 12]
+        \\mov [ebp + ecx - 8], edx
+        \\lea esp, [ebp + ecx - 8]
+        \\pop edx
+        \\pop ecx
+        \\pop ebp
+        \\ret
+        \\.p2align 2
+        \\_tuft_x86_fn_slots:
+        \\.long 0                   // value
+        \\.long 0                   // entry
+        \\.long 0                   // TLS array's offset in the TEB
+        \\.long 0                   // index * 4
+        \\.long 0                   // offset
+        \\.long 0                   // stack args
+        \\_tuft_x86_fn_end:
+        \\.att_syntax prefix
+    );
 }
+
+extern const tuft_x86_fn_start: anyopaque;
+extern const tuft_x86_fn_slots: anyopaque;
+extern const tuft_x86_fn_end: anyopaque;
+
+/// Stores `value` and the caller's return address in the thread-locals, then calls `entry` keeping
+/// the volatile registers. `dest` must be where it runs.
+pub fn writeFnStub(dest: *[fn_stub_size]u8, value: usize, tls: arch.TlsSlot, entry: usize, stack_slots: u32) void {
+    std.debug.assert(tls.segment == .fs);
+    const start = @intFromPtr(&tuft_x86_fn_start);
+    const size = @intFromPtr(&tuft_x86_fn_end) - start;
+    std.debug.assert(size <= fn_stub_size);
+    const template: [*]const u8 = @ptrCast(&tuft_x86_fn_start);
+    @memcpy(dest[0..size], template[0..size]);
+    const slots = dest[@intFromPtr(&tuft_x86_fn_slots) - start ..];
+    std.mem.writeInt(u32, slots[0..4], value, .little);
+    std.mem.writeInt(u32, slots[4..8], entry, .little);
+    std.mem.writeInt(u32, slots[8..12], tls.array_offset, .little);
+    std.mem.writeInt(u32, slots[12..16], tls.index * 4, .little);
+    std.mem.writeInt(u32, slots[16..20], tls.offset, .little);
+    std.mem.writeInt(u32, slots[20..24], @min(stack_slots, fn_stub_stack_slots), .little);
+}
+
+/// Nothing to take back on x86, whose unwinding doesn't walk frames.
+pub fn releaseFnStub(_: *[fn_stub_size]u8) void {}
 
 // No EIP-relative addressing, so the mid stub finds its slots with call/pop
 
@@ -115,6 +223,76 @@ pub fn writeMidStub(dest: []u8, context: usize, router: usize) void {
 /// For the arch tests.
 pub const tests = struct {
     pub const changed_arg = 41;
+
+    /// A detour that trashes every volatile register, giving 7.
+    pub fn trashVolatiles() callconv(.naked) void {
+        asm volatile (
+            \\.intel_syntax noprefix
+            \\mov ecx, -1; mov edx, -1
+            \\pcmpeqd xmm0, xmm0; pcmpeqd xmm1, xmm1; pcmpeqd xmm2, xmm2; pcmpeqd xmm3, xmm3
+            \\pcmpeqd xmm4, xmm4; pcmpeqd xmm5, xmm5; pcmpeqd xmm6, xmm6; pcmpeqd xmm7, xmm7
+            \\mov eax, 7
+            \\ret
+        );
+    }
+
+    /// A bit for each volatile register calling `f` didn't keep.
+    pub fn changedAcross(f: usize) u32 {
+        const call: *const fn (usize) callconv(.c) u32 = @ptrCast(&markedCall);
+        return call(f);
+    }
+
+    /// Calls `f` with marks in ECX and XMM0-7, giving a bit for each it didn't keep.
+    fn markedCall(f: usize) callconv(.naked) u32 {
+        _ = f;
+        asm volatile (
+            \\.intel_syntax noprefix
+            \\push ebx
+            \\mov eax, [esp + 8]
+            \\mov ebx, 0x20
+            \\movd xmm0, ebx; inc ebx; movd xmm1, ebx; inc ebx; movd xmm2, ebx; inc ebx; movd xmm3, ebx
+            \\inc ebx; movd xmm4, ebx; inc ebx; movd xmm5, ebx; inc ebx; movd xmm6, ebx; inc ebx; movd xmm7, ebx
+            \\mov ecx, 0x11
+            \\call eax
+            \\xor eax, eax
+            \\cmp ecx, 0x11; setne bl; movzx ebx, bl; or eax, ebx
+            \\movd ecx, xmm0; cmp ecx, 0x20; setne bl; movzx ebx, bl; shl ebx, 1; or eax, ebx
+            \\movd ecx, xmm1; cmp ecx, 0x21; setne bl; movzx ebx, bl; shl ebx, 2; or eax, ebx
+            \\movd ecx, xmm2; cmp ecx, 0x22; setne bl; movzx ebx, bl; shl ebx, 3; or eax, ebx
+            \\movd ecx, xmm3; cmp ecx, 0x23; setne bl; movzx ebx, bl; shl ebx, 4; or eax, ebx
+            \\movd ecx, xmm4; cmp ecx, 0x24; setne bl; movzx ebx, bl; shl ebx, 5; or eax, ebx
+            \\movd ecx, xmm5; cmp ecx, 0x25; setne bl; movzx ebx, bl; shl ebx, 6; or eax, ebx
+            \\movd ecx, xmm6; cmp ecx, 0x26; setne bl; movzx ebx, bl; shl ebx, 7; or eax, ebx
+            \\movd ecx, xmm7; cmp ecx, 0x27; setne bl; movzx ebx, bl; shl ebx, 8; or eax, ebx
+            \\pop ebx
+            \\ret
+        );
+    }
+
+    /// How far ESP moves over pushing three args and calling stdcall `f`, which pops them.
+    pub fn espDrift(f: usize) i32 {
+        const call: *const fn (usize) callconv(.c) i32 = @ptrCast(&driftCall);
+        return call(f);
+    }
+
+    fn driftCall(f: usize) callconv(.naked) i32 {
+        _ = f;
+        asm volatile (
+            \\.intel_syntax noprefix
+            \\push ebx
+            \\push esi
+            \\mov eax, [esp + 12]
+            \\mov esi, esp
+            \\push 3; push 2; push 1
+            \\call eax
+            \\mov eax, esp
+            \\sub eax, esi
+            \\mov esp, esi
+            \\pop esi
+            \\pop ebx
+            \\ret
+        );
+    }
 
     pub noinline fn returnFirstArg(a: u32) callconv(.c) u32 {
         var x = a;

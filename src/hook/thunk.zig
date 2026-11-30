@@ -10,29 +10,40 @@ const CpuContext = arch.CpuContext;
 
 // Stubs pass the *Hook in a thread-local, since a register wouldn't survive prologues like `__chkstk`
 
-threadlocal var current_hook: ?*Hook = null;
+/// The stub's hook, and where it was called from.
+const Current = extern struct { hook: ?*Hook = null, caller: usize = 0 };
+threadlocal var current: Current = .{};
 
-/// Where `current_hook` lives, for the stubs. Found by `init`.
+/// Where `current` lives, for the stubs. Found by `init`.
 var current_hook_slot: arch.TlsSlot = undefined;
 var initialized = false;
 
 pub fn init() !void {
     if (initialized) return;
-    current_hook_slot = try sys.tls.locate(@ptrCast(&current_hook));
+    current_hook_slot = try sys.tls.locate(@ptrCast(&current));
     initialized = true;
 }
 
 pub const fn_stub_size = arch.fn_stub_size;
 
-/// Sets `current_hook = hook`, then jumps to `entry`.
-pub fn writeFnStub(dest: *[fn_stub_size]u8, hook: *Hook, entry: usize) void {
+pub fn releaseFnStub(dest: *[fn_stub_size]u8) void {
+    arch.releaseFnStub(dest);
+}
+
+/// Sets `current`, then calls `entry`, keeping the volatile registers.
+pub fn writeFnStub(dest: *[fn_stub_size]u8, hook: *Hook, entry: usize, stack_slots: u32) void {
     std.debug.assert(initialized);
-    arch.writeFnStub(dest, @intFromPtr(hook), current_hook_slot, entry);
+    arch.writeFnStub(dest, @intFromPtr(hook), current_hook_slot, entry, stack_slots);
 }
 
 /// Read it before the detour calls anything that could hit another fn hook on this thread.
 pub inline fn currentHook() *Hook {
-    return current_hook.?;
+    return current.hook.?;
+}
+
+/// Where the game called the hooked function from.
+pub inline fn currentCaller() usize {
+    return current.caller;
 }
 
 // Callbacks can also ask for the context and the hook, matched by type in any order
@@ -127,7 +138,7 @@ const tests = struct {
     /// Fn stub for `Bridge` in a fresh executable page. Returns the page.
     fn stubFor(comptime Bridge: type, hook: *Hook) !memory.pages.Slice {
         const page = try memory.pages.allocAny(fn_stub_size);
-        writeFnStub(page[0..fn_stub_size], hook, @intFromPtr(&Bridge.detour));
+        writeFnStub(page[0..fn_stub_size], hook, @intFromPtr(&Bridge.detour), meta.stackSlots(Bridge.detour));
         return page;
     }
 

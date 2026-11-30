@@ -71,6 +71,8 @@ timing: Timing = .{},
 owner: ?*const Owner = null,
 /// Runs code of its own instead of a stub, see `createInjectRaw`.
 injected: bool = false,
+/// Its stub's a fn stub, which `thunk.releaseFnStub` lets go of.
+fn_stub: bool = false,
 /// Just after the targeted instructions, running any others the jump covered first.
 resume_addr: usize = 0,
 /// A mid hook replacing code, so its callback carries on at `resume_addr`, not the original.
@@ -114,16 +116,18 @@ pub fn createFn(
 ) !*TypedHook(T) {
     const target_addr = try Address.from(target).unwrap();
     const Bridge = thunk.FnBridge(T, CallbackFunc, @TypeOf(context));
-    const hook = try createFnRaw(target_addr, @intFromPtr(&Bridge.detour), meta.addressFromAny(context));
+    const hook = try createFnRaw(target_addr, @intFromPtr(&Bridge.detour), meta.addressFromAny(context), meta.stackSlots(T));
     return TypedHook(T).fromHook(hook);
 }
 
 /// The detour must call `current()` before anything that could enter a hook, then wrap its work
-/// in `enterCall`/`leaveCall`, passing through to `trampoline_addr` when told no.
-pub fn createFnRaw(target_addr: usize, detour: usize, user_data: usize) !*Hook {
+/// in `enterCall`/`leaveCall`, passing through to `trampoline_addr` when told no. `stack_slots` is
+/// how many stack args it takes, or `unknown_stack_slots`.
+pub fn createFnRaw(target_addr: usize, detour: usize, user_data: usize, stack_slots: u32) !*Hook {
     log.debug("Creating fn hook for target 0x{x}", .{target_addr});
     const hook = try create(target_addr, thunk.fn_stub_size, user_data, 0);
-    thunk.writeFnStub(hook.place.code[0..thunk.fn_stub_size], hook, detour);
+    thunk.writeFnStub(hook.place.code[0..thunk.fn_stub_size], hook, detour, stack_slots);
+    hook.fn_stub = true;
     try hook.register();
     return hook;
 }
@@ -137,12 +141,12 @@ pub fn createSlot(
 ) !*TypedHook(T) {
     const slot_addr = try Address.from(slot).unwrap();
     const Bridge = thunk.FnBridge(T, CallbackFunc, @TypeOf(context));
-    const hook = try createSlotRaw(slot_addr, @intFromPtr(&Bridge.detour), meta.addressFromAny(context));
+    const hook = try createSlotRaw(slot_addr, @intFromPtr(&Bridge.detour), meta.addressFromAny(context), meta.stackSlots(T));
     return TypedHook(T).fromHook(hook);
 }
 
 /// Same rules as `createFnRaw`.
-pub fn createSlotRaw(slot_addr: usize, detour: usize, user_data: usize) !*Hook {
+pub fn createSlotRaw(slot_addr: usize, detour: usize, user_data: usize, stack_slots: u32) !*Hook {
     log.debug("Creating slot hook for 0x{x}", .{slot_addr});
     if (slot_addr % @alignOf(usize) != 0) return error.MisalignedPointer;
     const held = try Address.at(slot_addr).deref().unwrap();
@@ -165,15 +169,24 @@ pub fn createSlotRaw(slot_addr: usize, detour: usize, user_data: usize) !*Hook {
         .place = place,
         .patch_bytes = @splat(0),
         .original_bytes = @splat(0),
+        .fn_stub = true,
     };
-    thunk.writeFnStub(place.code[0..thunk.fn_stub_size], hook, detour);
+    thunk.writeFnStub(place.code[0..thunk.fn_stub_size], hook, detour, stack_slots);
     try hook.register();
     return hook;
 }
 
+/// For a raw detour whose stack args aren't known.
+pub const unknown_stack_slots = arch.unknown_stack_slots;
+
 /// The hook whose stub entered the fn detour running on this thread.
 pub fn current() *Hook {
     return thunk.currentHook();
+}
+
+/// Where that hook's function was called from. Read it before anything that could enter a hook.
+pub fn caller() usize {
+    return thunk.currentCaller();
 }
 
 /// Where injected code goes and what it can jump to.
@@ -393,6 +406,7 @@ pub fn destroy(self: *Hook) void {
         const relay_restored = self.place.unlink();
         guard.deinit();
         // Nothing jumps there now, so it's fine to free with threads running
+        self.releaseStub();
         self.place.free();
         if (!relay_restored) log.warn("Failed to restore code cave of hook for target 0x{x}", .{target_addr});
     }
@@ -538,8 +552,14 @@ fn prepareAt(self: *Hook, target_addr: usize, placed: Placement, entry: usize, t
 /// Hook must be disabled, and threads not frozen. False if the relay restore failed.
 fn release(self: *Hook) bool {
     const restored = self.place.unlink();
+    self.releaseStub();
     self.place.free();
     return restored;
+}
+
+fn releaseStub(self: *Hook) void {
+    if (self.fn_stub) thunk.releaseFnStub(self.place.code[0..thunk.fn_stub_size]);
+    self.fn_stub = false;
 }
 
 const tests = struct {
@@ -1050,7 +1070,7 @@ const tests = struct {
         try hook.enable();
 
         var result: i32 = 0;
-        const caller = try std.Thread.spawn(.{}, Ctl.call, .{&result});
+        const calling = try std.Thread.spawn(.{}, Ctl.call, .{&result});
         // If a check fails, let the callback go instead of leaving it spinning
         errdefer Ctl.proceed.store(true, .seq_cst);
         while (!Ctl.entered.load(.seq_cst)) std.atomic.spinLoopHint();
@@ -1068,7 +1088,7 @@ const tests = struct {
         try std.testing.expectEqual(-1, lifecycleTarget(3, 4));
 
         Ctl.proceed.store(true, .seq_cst);
-        caller.join();
+        calling.join();
         destroyer.join();
         try std.testing.expect(Ctl.destroyed.load(.seq_cst));
         try std.testing.expectEqual(12, result);
