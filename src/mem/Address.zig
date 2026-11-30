@@ -116,6 +116,15 @@ pub fn Generic(comptime Hooks: type) type {
             return if (target) |t| self.moved(t) else self.failed(error.NoAddressOperand);
         }
 
+        /// The address the instruction here uses outright, like the vtable in `mov dword ptr [esi], imm32`.
+        pub fn abs(self: Self) Self {
+            const a = self.unwrap() catch return self;
+            var code: [insn.max_len]u8 = undefined;
+            self.readCode(a, &code) catch return self.failed(error.InvalidPointer);
+            const target = insn.absoluteOf(&code, a, .native) catch |err| return self.failed(err);
+            return if (target) |t| self.moved(t) else self.failed(error.NoAddressOperand);
+        }
+
         /// Through a relative jmp or call here, else stays put.
         pub fn follow(self: Self) Self {
             const a = self.unwrap() catch return self;
@@ -331,6 +340,14 @@ const tests = struct {
         try std.testing.expectError(error.InvalidPointer, chain.offset(4).deref().unwrap());
         try std.testing.expectError(error.NotLocalMemory, chain.ptr(*f32));
         try std.testing.expectEqual(1.5, try Generic(struct {}).from(chain).load(f32));
+    }
+
+    test "abs reads the address an instruction uses" {
+        // mov dword ptr [esi], 0x00401234, then nop padding
+        const code = [_]u8{ 0xC7, 0x06, 0x34, 0x12, 0x40, 0x00 } ++ @as([16]u8, @splat(0x90));
+        try std.testing.expectEqual(0x401234, try Address.from(&code).abs().unwrap());
+        const none: [16]u8 = @splat(0x90);
+        try std.testing.expectError(error.NoAddressOperand, Address.from(&none).abs().unwrap());
     }
 
     test "logAs passes through" {

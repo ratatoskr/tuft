@@ -33,11 +33,16 @@ fn isTextByte(b: u8) bool {
 /// Instructions in `code`, loaded at `code_base`, that point at `text` in any of `data`, lowest first.
 /// Stops after `limit`.
 pub fn find(arena: std.mem.Allocator, code: []const u8, code_base: usize, data: []const Data, text: []const u8, limit: usize) ![]usize {
+    return findIn(arena, code, code_base, data, text, limit, .native);
+}
+
+/// `find` in code of either kind, like a 32-bit exe read from disk.
+pub fn findIn(arena: std.mem.Allocator, code: []const u8, code_base: usize, data: []const Data, text: []const u8, limit: usize, mode: @import("tuft_arch").insn.Mode) ![]usize {
     var out: std.ArrayList(usize) = .empty;
     for (data) |d| {
         var at: usize = 0;
         while (nextText(d.bytes, text, at)) |i| : (at = i + 1) {
-            for (try sig_maker.references(arena, code, code_base, d.base + i, .{ .max_refs = limit, .immediates = true })) |r| {
+            for (try sig_maker.references(arena, code, code_base, d.base + i, .{ .max_refs = limit, .immediates = true, .mode = mode })) |r| {
                 if (std.mem.indexOfScalar(usize, out.items, r) == null) try out.append(arena, r);
             }
             if (out.items.len >= limit) break;

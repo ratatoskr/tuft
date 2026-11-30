@@ -213,7 +213,7 @@ const Parser = struct {
         return self.fail(miss.err, "{s}: {s}", .{ n, miss.message });
     }
 
-    /// `sig("48 8B ??", Rip, Follow, Rel32, Function, Offset(n), Module("x.dll"), Section(".data"))`, or
+    /// `sig("48 8B ??", Rip, Follow, Rel32, Function, Abs, Abs, Offset(n), Module("x.dll"), Section(".data"))`, or
     /// `str("text", ...)` for the code that points at that text.
     fn sig(self: *Parser, start: usize, text: bool) Error!usize {
         try self.expect('(');
@@ -263,12 +263,14 @@ const Parser = struct {
                 steps[n] = .rel32;
             } else if (std.mem.eql(u8, step, "Function")) {
                 steps[n] = .function;
+            } else if (std.mem.eql(u8, step, "Abs")) {
+                steps[n] = .abs;
             } else if (std.mem.eql(u8, step, "Offset")) {
                 try self.expect('(');
                 steps[n] = .{ .offset = @bitCast(try self.sum()) };
                 try self.expect(')');
             } else {
-                return self.fail(error.InvalidAddress, "there's no step {s}. It's Rip, Follow, Rel32, Function, Offset(n), FirstMatch, Sources(..), Module(\"x\") or Section(\".x\")", .{step});
+                return self.fail(error.InvalidAddress, "there's no step {s}. It's Rip, Follow, Rel32, Function, Abs, Offset(n), FirstMatch, Sources(..), Module(\"x\") or Section(\".x\")", .{step});
             }
             n += 1;
         }
@@ -446,7 +448,7 @@ const tests = struct {
         var problem: Problem = .{};
         try testing.expectError(error.NotFound, eval("sig(\"DE AD BE EF 13 37 C0 DE 13 37 C0 DE AA\", Module(\"kernel32.dll\"))", env, &problem));
         try testing.expectEqualStrings("sig(\"DE AD BE EF 13 37 C0 DE 13 37 C0 DE AA\", Module(\"kernel32.dll\")) wasn't found", problem.message());
-        try expectProblem("sig(\"90\", Bogus)", env, error.InvalidAddress, "there's no step Bogus. It's Rip, Follow, Rel32, Function, Offset(n), FirstMatch, Sources(..), Module(\"x\") or Section(\".x\")");
+        try expectProblem("sig(\"90\", Bogus)", env, error.InvalidAddress, "there's no step Bogus. It's Rip, Follow, Rel32, Function, Abs, Offset(n), FirstMatch, Sources(..), Module(\"x\") or Section(\".x\")");
         try expectProblem("sig(\"90\", Sources(Live, Cloud))", env, error.InvalidAddress, "there's no source Cloud. It's Live, Snapshot or Disk");
     }
 };

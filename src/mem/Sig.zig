@@ -35,7 +35,7 @@ sources: ?Sources = null,
 /// Most steps a sig takes in location text or a schema, since they're gathered on the stack.
 pub const max_steps = 16;
 
-/// In ZON it's `.rip`, `.follow`, `.rel32`, `.function` or `.{ .offset = n }`.
+/// In ZON it's `.rip`, `.follow`, `.rel32`, `.function`, `.abs` or `.{ .offset = n }`.
 pub const Step = union(enum) {
     offset: isize,
     /// Where the instruction here points, see `tuft_mem.Address.rip`.
@@ -46,6 +46,8 @@ pub const Step = union(enum) {
     rel32,
     /// The start of the function this is in, see `tuft_mem.Address.function`.
     function,
+    /// The address the instruction uses outright, see `tuft_mem.Address.abs`.
+    abs,
 };
 
 /// `name` is what the scan gets logged as. Scans every time, so keep the result.
@@ -228,6 +230,7 @@ pub fn fromIn(self: Sig, name: []const u8, match: usize, source: AddressSource) 
         .follow => a.follow(),
         .rel32 => a.rel32(),
         .function => a.function(),
+        .abs => a.abs(),
     };
     _ = a.unwrap() catch |err| return failed(name, err);
     return a;
@@ -248,6 +251,7 @@ pub fn format(self: Sig, w: *std.Io.Writer) std.Io.Writer.Error!void {
         .follow => try w.writeAll(", Follow"),
         .rel32 => try w.writeAll(", Rel32"),
         .function => try w.writeAll(", Function"),
+        .abs => try w.writeAll(", Abs"),
     };
     if (self.sources) |s| try w.print(", {f}", .{s});
     if (self.module) |m| try w.print(", Module(\"{s}\")", .{m});
@@ -256,9 +260,9 @@ pub fn format(self: Sig, w: *std.Io.Writer) std.Io.Writer.Error!void {
 }
 
 test "as location text" {
-    const s: Sig = .{ .pattern = "48 8B ??", .resolve = &.{ .rip, .{ .offset = -8 } }, .module = "kai.exe" };
+    const s: Sig = .{ .pattern = "48 8B ??", .resolve = &.{ .rip, .{ .offset = -8 }, .abs }, .module = "kai.exe" };
     var buf: [128]u8 = undefined;
-    try std.testing.expectEqualStrings("sig(\"48 8B ??\", Rip, Offset(-8), Module(\"kai.exe\"), Section(\".text\"))", try std.fmt.bufPrint(&buf, "{f}", .{s}));
+    try std.testing.expectEqualStrings("sig(\"48 8B ??\", Rip, Offset(-8), Abs, Module(\"kai.exe\"), Section(\".text\"))", try std.fmt.bufPrint(&buf, "{f}", .{s}));
     const more: Sig = .{ .pattern = "90", .first_match = true, .sources = .{ .snapshot = false }, .section = "" };
     try std.testing.expectEqualStrings("sig(\"90\", FirstMatch, Sources(Live, Disk))", try std.fmt.bufPrint(&buf, "{f}", .{more}));
     const text: Sig = .{ .refers = "fdk::Camera::update", .resolve = &.{.function}, .section = "" };

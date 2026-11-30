@@ -14,8 +14,6 @@ const Memory = @import("Memory.zig");
 const Module = @import("root.zig").Module;
 const originals = @import("originals.zig");
 
-const is64 = @sizeOf(usize) == 8;
-
 pub const Options = struct {
     /// Shorter ones match by chance after an update.
     min_len: usize = 3,
@@ -26,6 +24,8 @@ pub const Options = struct {
     /// On x86, code holding the address as it is counts too, like `push offset text`. For finding uses
     /// of something, not for sigs, since no step reads an address held that way.
     immediates: bool = false,
+    /// Which code it is, for an exe read from disk that isn't this process's kind.
+    mode: insn.Mode = .native,
     cancel: ?*const Atomic(bool) = null,
     /// Places tried so far, for showing progress.
     progress: ?*Atomic(u32) = null,
@@ -87,9 +87,9 @@ pub fn references(arena: std.mem.Allocator, code: []const u8, base: usize, targe
         const after = base + q + 4;
         // Immediates can sit after the field
         const hit = after +% rel == target or after + 1 +% rel == target or after + 2 +% rel == target or
-            after + 4 +% rel == target or (!is64 and field == target);
+            after + 4 +% rel == target or (options.mode == .x86 and field == target);
         if (!hit) continue;
-        const start = startOf(code, base, q, target, options.immediates) orelse continue;
+        const start = startOf(code, base, q, target, options.immediates, options.mode) orelse continue;
         if (out.items.len > 0 and out.items[out.items.len - 1] == base + start) continue;
         try out.append(arena, base + start);
         if (out.items.len >= options.max_refs) break;
@@ -98,17 +98,17 @@ pub fn references(arena: std.mem.Allocator, code: []const u8, base: usize, targe
 }
 
 /// Where the instruction holding a 4-byte field at `q` starts, if it points at `target`.
-fn startOf(code: []const u8, base: usize, q: usize, target: usize, immediates: bool) ?usize {
+fn startOf(code: []const u8, base: usize, q: usize, target: usize, immediates: bool, mode: insn.Mode) ?usize {
     var back: usize = 1;
     while (back <= @min(q, insn.max_len - 4)) : (back += 1) {
         const s = q - back;
-        if (!pointsAt(code, base, s, back, target, immediates)) continue;
+        if (!pointsAt(code, base, s, back, target, immediates, mode)) continue;
         // Take its prefixes too, like REX.W. Branches have none, so a byte before one isn't theirs
-        const flow = (insn.layoutOf(code[s..@min(code.len, s + insn.max_len)]) catch unreachable).flow;
+        const flow = (insn.layoutIn(code[s..@min(code.len, s + insn.max_len)], mode) catch unreachable).flow;
         if (flow == .call or flow == .jump) return s;
         var start = s;
-        if (is64 and start > 0 and code[start - 1] & 0xF0 == 0x40 and pointsAt(code, base, start - 1, q - start + 1, target, immediates)) start -= 1;
-        while (start > 0 and isLegacyPrefix(code[start - 1]) and pointsAt(code, base, start - 1, q - start + 1, target, immediates)) start -= 1;
+        if (mode == .x64 and start > 0 and code[start - 1] & 0xF0 == 0x40 and pointsAt(code, base, start - 1, q - start + 1, target, immediates, mode)) start -= 1;
+        while (start > 0 and isLegacyPrefix(code[start - 1]) and pointsAt(code, base, start - 1, q - start + 1, target, immediates, mode)) start -= 1;
         return start;
     }
     return null;
@@ -119,22 +119,22 @@ pub fn refersAt(code: []const u8, base: usize, start: usize, target: usize) bool
     if (start < base or start - base >= code.len) return false;
     const s = start - base;
     for (1..insn.max_len - 3) |field| {
-        if (pointsAt(code, base, s, field, target, true)) return true;
+        if (pointsAt(code, base, s, field, target, true, .native)) return true;
     }
     return false;
 }
 
-fn pointsAt(code: []const u8, base: usize, s: usize, field_offset: usize, target: usize, immediates: bool) bool {
+fn pointsAt(code: []const u8, base: usize, s: usize, field_offset: usize, target: usize, immediates: bool, mode: insn.Mode) bool {
     const bytes = code[s..@min(code.len, s + insn.max_len)];
-    const layout = insn.layoutOf(bytes) catch return false;
+    const layout = insn.layoutIn(bytes, mode) catch return false;
     if (layout.flow == .conditional) return false;
     const has_field = for (layout.values()) |f| {
         if (f.offset == field_offset and f.len == 4) break true;
     } else false;
     if (!has_field) return false;
     // x86 code holds addresses as they are too, like `push offset text` or `mov eax, offset text`
-    if (immediates and !is64 and std.mem.readInt(u32, bytes[field_offset..][0..4], .little) == target) return true;
-    const to = insn.toStaticAddressOf(bytes, base + s) catch return false;
+    if (immediates and mode == .x86 and std.mem.readInt(u32, bytes[field_offset..][0..4], .little) == target) return true;
+    const to = insn.toStaticAddressIn(bytes, base + s, mode) catch return false;
     return to == target;
 }
 
@@ -154,7 +154,7 @@ fn grow(arena: std.mem.Allocator, code: []const u8, counts: *const [256]u32, sta
         if (cancelled(options)) return error.Canceled;
         const bytes = code[pos..@min(code.len, pos + insn.max_len)];
         if (bytes.len == 0) return null;
-        const layout = insn.layoutOf(bytes) catch return null;
+        const layout = insn.layoutIn(bytes, options.mode) catch return null;
         if (layout.flow == .trap or n + layout.len > buf.len) return null;
         for (bytes[0..layout.len], 0..) |b, i| buf[n + i] = b;
         for (layout.values()) |f| @memset(buf[n + f.offset ..][0..f.len], null);

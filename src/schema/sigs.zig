@@ -1,4 +1,4 @@
-//! What a `[Sig("48 8B 05", Offset(3), Rip, Follow, ...)]`, `[Str("fdk::Camera::update", Function)]` or
+//! What a `[Sig("48 8B 05", Offset(3), Rip, Follow, Abs, ...)]`, `[Str("fdk::Camera::update", Function)]` or
 //! `[VirtualTable]` annotation says, as a `mem.Sig`. A `Str` is found by the code that points at its text.
 //! `Module` and `Section` can also be annotations of their own.
 
@@ -31,7 +31,7 @@ pub fn of(annotations: []const sal.Annotation, namespace: ?[]const u8, which: []
     var len: usize = 0;
     for (a.args[1..]) |arg| {
         const step: ?mem.Sig.Step = switch (arg) {
-            .ident => |n| if (std.mem.eql(u8, n, "Rip")) .rip else if (std.mem.eql(u8, n, "Follow")) .follow else if (std.mem.eql(u8, n, "Rel32")) .rel32 else if (std.mem.eql(u8, n, "Function")) .function else if (std.mem.eql(u8, n, "FirstMatch")) blk: {
+            .ident => |n| if (std.mem.eql(u8, n, "Rip")) .rip else if (std.mem.eql(u8, n, "Follow")) .follow else if (std.mem.eql(u8, n, "Rel32")) .rel32 else if (std.mem.eql(u8, n, "Function")) .function else if (std.mem.eql(u8, n, "Abs")) .abs else if (std.mem.eql(u8, n, "FirstMatch")) blk: {
                 sig.first_match = true;
                 break :blk null;
             } else return error.BadStep,
@@ -80,7 +80,7 @@ pub fn alloc(arena: std.mem.Allocator, annotations: []const sal.Annotation, name
 pub fn explain(err: Error) []const u8 {
     return switch (err) {
         error.NoPattern => "it starts with its bytes or text, like [Sig(\"48 8B 05 ?? ?? ?? ??\", Offset(3), Rip)] or [Str(\"fdk::Camera::update\", Function)]",
-        error.BadStep => "after the bytes or text come Offset(n), Rip, Follow, Rel32, Function, FirstMatch, Sources(Live, Snapshot, Disk), Module(\"x.dll\") or Section(\".text\")",
+        error.BadStep => "after the bytes or text come Offset(n), Rip, Follow, Rel32, Function, Abs, FirstMatch, Sources(Live, Snapshot, Disk), Module(\"x.dll\") or Section(\".text\")",
         error.TooManySteps => "that's more steps than fit",
         error.BadModule => "Module takes a name, like Module(\"game.dll\")",
         error.BadSection => "Section takes a name, like Section(\".text\")",

@@ -55,10 +55,22 @@ fn disassemble(addr: usize, out: *Decoded) error{DisassemblyFailed}!void {
     return disassembleBytes(@as([*]const u8, @ptrFromInt(addr))[0..zydis.ZYDIS_MAX_INSTRUCTION_LENGTH], out);
 }
 
+/// Which code it decodes: this process's by default, or another exe's, like a 32-bit one read from disk.
+pub const Mode = enum {
+    x86,
+    x64,
+
+    pub const native: Mode = if (is64) .x64 else .x86;
+};
+
 fn disassembleBytes(bytes: []const u8, out: *Decoded) error{DisassemblyFailed}!void {
+    return disassembleIn(bytes, out, .native);
+}
+
+fn disassembleIn(bytes: []const u8, out: *Decoded, m: Mode) error{DisassemblyFailed}!void {
     var decoder: zydis.ZydisDecoder = undefined;
-    const mode = if (is64) zydis.ZYDIS_MACHINE_MODE_LONG_64 else zydis.ZYDIS_MACHINE_MODE_LEGACY_32;
-    const stack = if (is64) zydis.ZYDIS_STACK_WIDTH_64 else zydis.ZYDIS_STACK_WIDTH_32;
+    const mode: c_uint = if (m == .x64) zydis.ZYDIS_MACHINE_MODE_LONG_64 else zydis.ZYDIS_MACHINE_MODE_LEGACY_32;
+    const stack: c_uint = if (m == .x64) zydis.ZYDIS_STACK_WIDTH_64 else zydis.ZYDIS_STACK_WIDTH_32;
     if (failed(zydis.ZydisDecoderInit(&decoder, mode, stack))) return error.DisassemblyFailed;
     const status = zydis.ZydisDecoderDecodeFull(&decoder, bytes.ptr, bytes.len, &out.insn, &out.operands);
     if (failed(status)) return error.DisassemblyFailed;
@@ -210,8 +222,12 @@ pub const Layout = struct {
 };
 
 pub fn layoutOf(bytes: []const u8) !Layout {
+    return layoutIn(bytes, .native);
+}
+
+pub fn layoutIn(bytes: []const u8, mode: Mode) !Layout {
     var d: Decoded = undefined;
-    try disassembleBytes(bytes, &d);
+    try disassembleIn(bytes, &d, mode);
     const z = &d.insn;
     var out: Layout = .{ .len = z.length };
     out.add(z.raw.disp.offset, z.raw.disp.size);
@@ -268,10 +284,40 @@ pub fn toStaticAddressOf(bytes: []const u8, address: usize) !?usize {
 }
 
 pub fn resolveControlFlowTargetOf(bytes: []const u8, address: usize) usize {
+    return resolveControlFlowTargetIn(bytes, address, .native);
+}
+
+/// `toStaticAddressOf` for code of either kind. x86 targets wrap at 4 GB.
+pub fn toStaticAddressIn(bytes: []const u8, address: usize, mode: Mode) !?usize {
     var d: Decoded = undefined;
-    disassembleBytes(bytes, &d) catch return address;
+    try disassembleIn(bytes, &d, mode);
+    return wrapped((reference(&d, address) orelse return null).target, mode);
+}
+
+pub fn resolveControlFlowTargetIn(bytes: []const u8, address: usize, mode: Mode) usize {
+    var d: Decoded = undefined;
+    disassembleIn(bytes, &d, mode) catch return address;
     const r = reference(&d, address) orelse return address;
-    return if (r.kind == .branch) r.target else address;
+    return if (r.kind == .branch) wrapped(r.target, mode) else address;
+}
+
+/// The address an instruction uses outright: a memory operand's, or else an immediate's, like the
+/// vtable in `mov dword ptr [esi], imm32`. Null if it has neither.
+pub fn absoluteOf(bytes: []const u8, address: usize, mode: Mode) !?usize {
+    var d: Decoded = undefined;
+    try disassembleIn(bytes, &d, mode);
+    if (reference(&d, address)) |r| if (r.kind != .branch) return wrapped(r.target, mode);
+    for (d.operands[0..d.insn.operand_count]) |*op| {
+        if (op.type != zydis.ZYDIS_OPERAND_TYPE_IMMEDIATE) continue;
+        const imm = &op.unnamed_0.imm;
+        if (imm.is_relative != 0 or op.size < 32) continue;
+        return wrapped(@truncate(imm.value.u), mode);
+    }
+    return null;
+}
+
+fn wrapped(target: usize, mode: Mode) usize {
+    return if (mode == .x86) @as(u32, @truncate(target)) else target;
 }
 
 fn getAddressCore(comptime ref: ReferencePoint, instruction: usize) !?usize {
@@ -414,6 +460,33 @@ const tests = struct {
             const lds = [_]u8{ 0xC5, 0x06 }; // lds eax, [esi]
             try testing.expectEqual(2, (try decode(at(&lds))).len);
         }
+    }
+
+    test "absolute addresses from immediates and memory operands, either mode" {
+        // mov dword ptr [esi], 0x00401234, the same bytes in both
+        const store = [_]u8{ 0xC7, 0x06, 0x34, 0x12, 0x40, 0x00 };
+        try testing.expectEqual(0x401234, (try absoluteOf(&store, 0x1000, .x86)).?);
+        try testing.expectEqual(0x401234, (try absoluteOf(&store, 0x1000, .x64)).?);
+        // mov eax, [0x00405678] on x86
+        const load = [_]u8{ 0x8B, 0x05, 0x78, 0x56, 0x40, 0x00 };
+        try testing.expectEqual(0x405678, (try absoluteOf(&load, 0x1000, .x86)).?);
+        // On x64 it's rip-relative: from the next instruction at 0x1006
+        try testing.expectEqual(0x1006 + 0x405678, (try absoluteOf(&load, 0x1000, .x64)).?);
+        // mov rax, 0x140001000
+        const wide = [_]u8{ 0x48, 0xB8, 0x00, 0x10, 0x00, 0x40, 0x01, 0x00, 0x00, 0x00 };
+        try testing.expectEqual(0x140001000, (try absoluteOf(&wide, 0x1000, .x64)).?);
+        // xor eax, eax uses none
+        try testing.expectEqual(null, try absoluteOf(&.{ 0x31, 0xC0 }, 0x1000, .x86));
+        // A call is a branch, not an address it uses
+        try testing.expectEqual(null, try absoluteOf(&.{ 0xE8, 0, 0, 0, 0 }, 0x1000, .x86));
+    }
+
+    test "x86 code decoded from either build" {
+        const call = [_]u8{ 0xE8, 0x10, 0x00, 0x00, 0x00 };
+        try testing.expectEqual(0x1015, resolveControlFlowTargetIn(&call, 0x1000, .x86));
+        // A backward call wraps at 4 GB on x86
+        const back = [_]u8{ 0xE8, 0xF0, 0xFF, 0xFF, 0xFF };
+        try testing.expectEqual(0xFF5, resolveControlFlowTargetIn(&back, 0x1000, .x86));
     }
 
     test "x86 targets wrap" {
