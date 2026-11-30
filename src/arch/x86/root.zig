@@ -224,29 +224,21 @@ pub fn writeMidStub(dest: []u8, context: usize, router: usize) void {
 pub const tests = struct {
     pub const changed_arg = 41;
 
-    /// A detour that trashes every volatile register, giving 7.
-    pub fn trashVolatiles() callconv(.naked) void {
-        asm volatile (
+    // Module-level asm, since a naked fn called through a known pointer gets inlined
+    comptime {
+        asm (
+            \\.text
             \\.intel_syntax noprefix
+            \\.global _tuft_x86_test_trash
+            \\.global _tuft_x86_test_marked
+            \\.global _tuft_x86_test_drift
+            \\_tuft_x86_test_trash:
             \\mov ecx, -1; mov edx, -1
             \\pcmpeqd xmm0, xmm0; pcmpeqd xmm1, xmm1; pcmpeqd xmm2, xmm2; pcmpeqd xmm3, xmm3
             \\pcmpeqd xmm4, xmm4; pcmpeqd xmm5, xmm5; pcmpeqd xmm6, xmm6; pcmpeqd xmm7, xmm7
             \\mov eax, 7
             \\ret
-        );
-    }
-
-    /// A bit for each volatile register calling `f` didn't keep.
-    pub fn changedAcross(f: usize) u32 {
-        const call: *const fn (usize) callconv(.c) u32 = @ptrCast(&markedCall);
-        return call(f);
-    }
-
-    /// Calls `f` with marks in ECX and XMM0-7, giving a bit for each it didn't keep.
-    fn markedCall(f: usize) callconv(.naked) u32 {
-        _ = f;
-        asm volatile (
-            \\.intel_syntax noprefix
+            \\_tuft_x86_test_marked:
             \\push ebx
             \\mov eax, [esp + 8]
             \\mov ebx, 0x20
@@ -266,19 +258,7 @@ pub const tests = struct {
             \\movd ecx, xmm7; cmp ecx, 0x27; setne bl; movzx ebx, bl; shl ebx, 8; or eax, ebx
             \\pop ebx
             \\ret
-        );
-    }
-
-    /// How far ESP moves over pushing three args and calling stdcall `f`, which pops them.
-    pub fn espDrift(f: usize) i32 {
-        const call: *const fn (usize) callconv(.c) i32 = @ptrCast(&driftCall);
-        return call(f);
-    }
-
-    fn driftCall(f: usize) callconv(.naked) i32 {
-        _ = f;
-        asm volatile (
-            \\.intel_syntax noprefix
+            \\_tuft_x86_test_drift:
             \\push ebx
             \\push esi
             \\mov eax, [esp + 12]
@@ -291,7 +271,25 @@ pub const tests = struct {
             \\pop esi
             \\pop ebx
             \\ret
+            \\.att_syntax prefix
         );
+    }
+
+    extern fn tuft_x86_test_trash() callconv(.c) void;
+    extern fn tuft_x86_test_marked(f: usize) callconv(.c) u32;
+    extern fn tuft_x86_test_drift(f: usize) callconv(.c) i32;
+
+    /// A detour that trashes every volatile register, giving 7.
+    pub const trashVolatiles = tuft_x86_test_trash;
+
+    /// A bit for each of ECX and XMM0-7 calling `f` didn't keep.
+    pub fn changedAcross(f: usize) u32 {
+        return tuft_x86_test_marked(f);
+    }
+
+    /// How far ESP moves over pushing three args and calling stdcall `f`, which pops them.
+    pub fn espDrift(f: usize) i32 {
+        return tuft_x86_test_drift(f);
     }
 
     pub noinline fn returnFirstArg(a: u32) callconv(.c) u32 {

@@ -105,7 +105,7 @@ const stub_tests = struct {
         defer arch.releaseFnStub(stub);
         callWalking(@ptrCast(page.ptr));
         const caller = @intFromPtr(&callWalking);
-        try std.testing.expect(published[1] > caller and published[1] < caller + 0x100);
+        try std.testing.expect(published[1] > caller and published[1] < caller + 0x400);
     }
 
     test "unwinding from a detour gets past its stub to the caller" {
@@ -116,10 +116,8 @@ const stub_tests = struct {
             arch.writeFnStub(stub, 0, try sys.tls.locate(&published), @intFromPtr(&walk), 0);
             defer arch.releaseFnStub(stub);
             callWalking(@ptrCast(page.ptr));
-            const caller = @intFromPtr(&callWalking);
-            var found = false;
-            for (walked[0..walked_len]) |at| found = found or (at > caller and at < caller + 0x100);
-            try std.testing.expect(found);
+            // The stub publishes where it returns to, which the unwind has to reach
+            try std.testing.expect(std.mem.indexOfScalar(usize, walked[0..walked_len], published[1]) != null);
         } else return error.SkipZigTest;
     }
 

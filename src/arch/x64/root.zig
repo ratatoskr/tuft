@@ -259,29 +259,20 @@ pub fn writeMidStub(dest: []u8, context: usize, router: usize) void {
 pub const tests = struct {
     pub const changed_arg = 41;
 
-    /// A detour that trashes every volatile register, giving 7.
-    pub fn trashVolatiles() callconv(.naked) void {
-        asm volatile (
+    // Module-level asm, since a naked fn called through a known pointer gets inlined
+    comptime {
+        asm (
+            \\.text
             \\.intel_syntax noprefix
+            \\.global tuft_x64_test_trash
+            \\.global tuft_x64_test_marked
+            \\tuft_x64_test_trash:
             \\mov rcx, -1; mov rdx, -1; mov r8, -1; mov r9, -1; mov r10, -1; mov r11, -1
             \\pcmpeqd xmm1, xmm1; pcmpeqd xmm2, xmm2; pcmpeqd xmm3, xmm3
             \\pcmpeqd xmm4, xmm4; pcmpeqd xmm5, xmm5
             \\mov eax, 7
             \\ret
-        );
-    }
-
-    /// A bit for each volatile register calling `f` didn't keep.
-    pub fn changedAcross(f: usize) u32 {
-        const call: *const fn (usize) callconv(.c) u32 = @ptrCast(&markedCall);
-        return call(f);
-    }
-
-    /// Calls `f` with marks in the volatile registers, giving a bit for each it didn't keep.
-    fn markedCall(f: usize) callconv(.naked) u32 {
-        _ = f;
-        asm volatile (
-            \\.intel_syntax noprefix
+            \\tuft_x64_test_marked:
             \\push rbx
             \\mov rax, rcx
             \\mov ebx, 0x21; movq xmm1, rbx; inc ebx; movq xmm2, rbx; inc ebx; movq xmm3, rbx
@@ -304,16 +295,47 @@ pub const tests = struct {
             \\movq rcx, xmm5; cmp rcx, 0x25; setne bl; movzx ebx, bl; shl ebx, 10; or eax, ebx
             \\pop rbx
             \\ret
+            \\.att_syntax prefix
         );
+    }
+
+    extern fn tuft_x64_test_trash() callconv(.c) void;
+    extern fn tuft_x64_test_marked(f: usize) callconv(.c) u32;
+
+    /// A detour that trashes every volatile register, giving 7.
+    pub const trashVolatiles = tuft_x64_test_trash;
+
+    /// A bit for each volatile register calling `f` didn't keep.
+    pub fn changedAcross(f: usize) u32 {
+        return tuft_x64_test_marked(f);
     }
 
     extern "kernel32" fn RtlLookupFunctionEntry(pc: u64, base: *u64, history: ?*anyopaque) callconv(.winapi) ?*anyopaque;
 
-    extern "kernel32" fn RtlCaptureStackBackTrace(skip: u32, count: u32, frames: [*]usize, hash: ?*u32) callconv(.winapi) u16;
-
-    /// Return addresses up the stack, found the way exceptions unwind.
-    pub fn backtrace(frames: []usize) []usize {
-        return frames[0..RtlCaptureStackBackTrace(0, @intCast(frames.len), frames.ptr, null)];
+    /// Return addresses up the stack, unwound the way exception dispatch does it.
+    pub noinline fn backtrace(frames: []usize) []usize {
+        const w = std.os.windows;
+        var ctx: w.CONTEXT = undefined;
+        w.ntdll.RtlCaptureContext(&ctx);
+        var history = std.mem.zeroes(w.UNWIND_HISTORY_TABLE);
+        var n: usize = 0;
+        while (n < frames.len) {
+            const regs = ctx.getRegs();
+            var base: usize = 0;
+            if (w.ntdll.RtlLookupFunctionEntry(regs.ip, &base, &history)) |f| {
+                var data: ?*anyopaque = null;
+                var frame: usize = 0;
+                _ = w.ntdll.RtlVirtualUnwind(w.UNW_FLAG_NHANDLER, base, regs.ip, f, &ctx, &data, &frame, null);
+            } else {
+                ctx.setIp(@as(*const usize, @ptrFromInt(regs.sp)).*);
+                ctx.setSp(regs.sp + 8);
+            }
+            const ip = ctx.getRegs().ip;
+            if (ip == 0) break;
+            frames[n] = ip;
+            n += 1;
+        }
+        return frames[0..n];
     }
 
     /// Whether unwinding finds the code at `pc`.
