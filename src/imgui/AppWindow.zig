@@ -40,6 +40,8 @@ pub const Options = struct {
     floating: bool = false,
     /// Icon resource name, used for every window it makes.
     icon: ?[]const u8 = null,
+    /// Its windows' taskbar group, apart from the process's, like `Company.App.Tool`.
+    app_id: ?[]const u8 = null,
 };
 
 pub const tick_ms = 50;
@@ -50,6 +52,7 @@ const QS_ALLINPUT: u32 = 0x04FF;
 allocator: std.mem.Allocator,
 options: Options,
 title: [:0]u16,
+app_id: ?[:0]u16,
 ini_path: ?[:0]u8,
 thread: win.HANDLE,
 wake: win.HANDLE,
@@ -76,6 +79,8 @@ topmost: bool = false,
 foreground: bool = false,
 /// With `floating`, `draw` raises it with `takeRaise`.
 raise_pending: bool = false,
+/// Drawing a frame, which the OS can send messages during.
+in_frame: bool = false,
 icons: [2]?*anyopaque = .{ null, null },
 
 /// Starts its thread, which makes the window hidden. Doesn't wait; check `failed` later.
@@ -84,6 +89,8 @@ pub fn create(allocator: std.mem.Allocator, options: Options) !*AppWindow {
     errdefer allocator.destroy(self);
     const title = try std.unicode.utf8ToUtf16LeAllocZ(allocator, options.title);
     errdefer allocator.free(title);
+    const app_id = if (options.app_id) |id| try std.unicode.utf8ToUtf16LeAllocZ(allocator, id) else null;
+    errdefer if (app_id) |id| allocator.free(id);
     const ini_path = if (options.ini_path) |p| try allocator.dupeSentinel(u8, p, 0) else null;
     errdefer if (ini_path) |p| allocator.free(p);
     const wake = win.CreateEventW(null, .FALSE, .FALSE, null) orelse return error.CreateEventFailed;
@@ -92,6 +99,7 @@ pub fn create(allocator: std.mem.Allocator, options: Options) !*AppWindow {
         .allocator = allocator,
         .options = options,
         .title = title,
+        .app_id = app_id,
         .ini_path = ini_path,
         .thread = undefined,
         .wake = wake,
@@ -112,6 +120,7 @@ pub fn destroy(self: *AppWindow) void {
     win.CloseHandle(self.thread);
     win.CloseHandle(self.wake);
     self.allocator.free(self.title);
+    if (self.app_id) |id| self.allocator.free(id);
     if (self.ini_path) |p| self.allocator.free(p);
     self.toasts.deinit();
     self.allocator.destroy(self);
@@ -190,6 +199,9 @@ var threads: [8]std.atomic.Value(u32) = @splat(.init(0));
 const Start = struct {
     fn run(param: ?*anyopaque) callconv(.winapi) win.DWORD {
         const self: *AppWindow = @ptrCast(@alignCast(param.?));
+        thread_app = self;
+        // For the taskbar's property store
+        _ = win.CoInitializeEx(null, win.COINIT_APARTMENTTHREADED);
         const id = win.GetCurrentThreadId();
         self.thread_id.store(id, .release);
         for (&threads) |*slot| if (slot.cmpxchgStrong(0, id, .acq_rel, .acquire) == null) break;
@@ -294,7 +306,14 @@ const platform_class = struct {
     var lock: sys.sync.RwLock = .{};
     var info: ?win.WNDCLASSEXW = null;
     var create: ?*const fn (?*c.ImGuiViewport) callconv(.c) void = null;
+    var destroy: ?*const fn (?*c.ImGuiViewport) callconv(.c) void = null;
 };
+
+/// The app on this thread, for the windows ImGui makes on it.
+threadlocal var thread_app: ?*AppWindow = null;
+/// ImGui's own window procedure, which ours passes everything on to.
+var imgui_proc: isize = 0;
+const size_move_timer: usize = 0x7466;
 
 /// Right after the backend's init, on its context.
 fn keepPlatformClass() void {
@@ -308,8 +327,10 @@ fn keepPlatformClass() void {
         info.lpszClassName = platform_class.name;
         platform_class.info = info;
         platform_class.create = pio.*.Platform_CreateWindow;
+        platform_class.destroy = pio.*.Platform_DestroyWindow;
     }
     pio.*.Platform_CreateWindow = createPlatformWindow;
+    pio.*.Platform_DestroyWindow = destroyPlatformWindow;
 }
 
 fn createPlatformWindow(viewport: ?*c.ImGuiViewport) callconv(.c) void {
@@ -318,6 +339,58 @@ fn createPlatformWindow(viewport: ?*c.ImGuiViewport) callconv(.c) void {
     // Fails when it's already there, which is fine
     _ = win.RegisterClassExW(&platform_class.info.?);
     platform_class.create.?(viewport);
+    const hwnd: win.HWND = @ptrCast(viewport.?.*.PlatformHandleRaw orelse return);
+    // Dark, like the app, for any that get the OS frame
+    const dark: win.BOOL = .TRUE;
+    _ = win.DwmSetWindowAttribute(hwnd, win.DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, @sizeOf(win.BOOL));
+    if (appId()) |id| setAppId(hwnd, id);
+    const was = win.SetWindowLongPtrW(hwnd, win.GWLP_WNDPROC, @bitCast(@intFromPtr(&platformProc)));
+    if (imgui_proc == 0) imgui_proc = was;
+}
+
+fn appId() ?[*:0]const u16 {
+    const app = thread_app orelse return null;
+    return if (app.app_id) |id| id.ptr else null;
+}
+
+/// ImGui's, then frames on a timer while the OS moves or resizes it, so it doesn't stretch.
+fn platformProc(hwnd: win.HWND, msg: u32, wparam: usize, lparam: isize) callconv(.winapi) isize {
+    if (sizeMove(hwnd, msg, wparam)) return 0;
+    return win.CallWindowProcW(imgui_proc, hwnd, msg, wparam, lparam);
+}
+
+/// Whether it handled `msg`, a timer of its own.
+fn sizeMove(hwnd: win.HWND, msg: u32, wparam: usize) bool {
+    switch (msg) {
+        win.WM_ENTERSIZEMOVE => _ = win.SetTimer(hwnd, size_move_timer, 1, null),
+        win.WM_EXITSIZEMOVE => _ = win.KillTimer(hwnd, size_move_timer),
+        win.WM_TIMER => if (wparam == size_move_timer) {
+            // The OS's loop is pumping, between our frames
+            if (thread_app) |app| if (!app.in_frame) {
+                app.runTick();
+                app.frame();
+            };
+            return true;
+        },
+        else => {},
+    }
+    return false;
+}
+
+/// Windows wants the taskbar group taken off before the window goes.
+fn destroyPlatformWindow(viewport: ?*c.ImGuiViewport) callconv(.c) void {
+    if (appId() != null) if (viewport.?.*.PlatformHandleRaw) |raw| setAppId(@ptrCast(raw), null);
+    platform_class.destroy.?(viewport);
+}
+
+/// Puts `hwnd` in taskbar group `id`, or back in the process's for null.
+fn setAppId(hwnd: win.HWND, id: ?[*:0]const u16) void {
+    var store: ?*win.IPropertyStore = null;
+    if (win.SHGetPropertyStoreForWindow(hwnd, &win.IID_IPropertyStore, &store) < 0) return;
+    const s = store orelse return;
+    defer _ = s.vtable.Release(s);
+    const value: win.PROPVARIANT = if (id) |text| .{ .vt = win.PROPVARIANT.VT_LPWSTR, .value = .{ .text = text } } else .{ .vt = win.PROPVARIANT.VT_EMPTY };
+    if (s.vtable.SetValue(s, &win.PKEY_AppUserModel_ID, &value) >= 0) _ = s.vtable.Commit(s);
 }
 
 fn shutdownWin32() void {
@@ -438,6 +511,8 @@ fn disappear(self: *AppWindow) void {
 extern fn tuft_imgui_destroy_viewport_windows() void;
 
 fn frame(self: *AppWindow) void {
+    self.in_frame = true;
+    defer self.in_frame = false;
     if (self.options.floating) return self.floatingFrame();
     const hwnd = self.hwnd.?;
     const swap = self.swap.?;
@@ -533,6 +608,7 @@ fn wndProc(hwnd: win.HWND, msg: u32, wparam: usize, lparam: isize) callconv(.win
     if (user_data == 0) return win.DefWindowProcW(hwnd, msg, wparam, lparam);
     const self: *AppWindow = @ptrFromInt(user_data);
     if (c.ImGui_GetCurrentContext() != null and cImGui_ImplWin32_WndProcHandler(hwnd, msg, wparam, lparam) != 0) return 1;
+    if (sizeMove(hwnd, msg, wparam)) return 0;
     switch (msg) {
         // Alt would open the window menu and freeze our frames
         win.WM_SYSCOMMAND => if (wparam & 0xFFF0 == win.SC_KEYMENU) return 0,

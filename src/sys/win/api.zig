@@ -292,6 +292,43 @@ pub const IID_IShellItem: zwin.GUID = .parse("{43826d1e-e718-42ee-bc55-a1e261c37
 pub extern "ole32" fn CoInitializeEx(reserved: ?*anyopaque, flags: DWORD) callconv(.winapi) HRESULT;
 pub extern "ole32" fn CoUninitialize() callconv(.winapi) void;
 pub extern "ole32" fn CoCreateInstance(clsid: *const zwin.GUID, outer: ?*anyopaque, context: DWORD, iid: *const zwin.GUID, out: *?*anyopaque) callconv(.winapi) HRESULT;
+pub extern "user32" fn SetTimer(hwnd: ?HWND, id: usize, ms: u32, func: ?*const anyopaque) callconv(.winapi) usize;
+pub extern "user32" fn KillTimer(hwnd: ?HWND, id: usize) callconv(.winapi) BOOL;
+pub const WM_ENTERSIZEMOVE: u32 = 0x0231;
+pub const WM_EXITSIZEMOVE: u32 = 0x0232;
+pub const WM_TIMER: u32 = 0x0113;
+pub extern "shell32" fn SHGetPropertyStoreForWindow(hwnd: HWND, iid: *const zwin.GUID, out: *?*IPropertyStore) callconv(.winapi) HRESULT;
+pub extern "dwmapi" fn DwmSetWindowAttribute(hwnd: HWND, attribute: DWORD, value: *const anyopaque, size: DWORD) callconv(.winapi) HRESULT;
+pub const DWMWA_USE_IMMERSIVE_DARK_MODE: DWORD = 20;
+
+pub const IID_IPropertyStore: zwin.GUID = .{ .Data1 = 0x886D8EEB, .Data2 = 0x8CF2, .Data3 = 0x4446, .Data4 = .{ 0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99 } };
+pub const PKEY_AppUserModel_ID: PROPERTYKEY = .{ .fmtid = .{ .Data1 = 0x9F4C2855, .Data2 = 0x9F79, .Data3 = 0x4B39, .Data4 = .{ 0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3 } }, .pid = 5 };
+
+pub const PROPERTYKEY = extern struct { fmtid: zwin.GUID, pid: DWORD };
+
+/// Just the string and empty kinds.
+pub const PROPVARIANT = extern struct {
+    vt: u16,
+    reserved: [3]u16 = .{ 0, 0, 0 },
+    value: extern union { text: ?[*:0]const u16, pad: [2]u64 } = .{ .pad = .{ 0, 0 } },
+
+    pub const VT_EMPTY = 0;
+    pub const VT_LPWSTR = 31;
+};
+
+pub const IPropertyStore = extern struct {
+    vtable: *const extern struct {
+        QueryInterface: *const anyopaque,
+        AddRef: *const anyopaque,
+        Release: *const fn (*IPropertyStore) callconv(.winapi) u32,
+        GetCount: *const anyopaque,
+        GetAt: *const anyopaque,
+        GetValue: *const anyopaque,
+        SetValue: *const fn (*IPropertyStore, *const PROPERTYKEY, *const PROPVARIANT) callconv(.winapi) HRESULT,
+        Commit: *const fn (*IPropertyStore) callconv(.winapi) HRESULT,
+    },
+};
+
 pub extern "shell32" fn SHCreateItemFromParsingName(path: [*:0]const u16, bind: ?*anyopaque, iid: *const zwin.GUID, out: *?*anyopaque) callconv(.winapi) HRESULT;
 
 pub const IShellItem = extern struct {
