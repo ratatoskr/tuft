@@ -17,6 +17,8 @@ const originals = @import("originals.zig");
 pub const Options = struct {
     /// Shorter ones match by chance after an update.
     min_len: usize = 3,
+    /// Bytes that aren't wildcards it needs at least, since those are what tell it apart.
+    min_fixed: usize = 0,
     /// Longest it tries, since longer ones break sooner.
     max_len: usize = 256,
     /// Code pointing at it to try. Past that, the first ones found.
@@ -164,7 +166,7 @@ fn grow(arena: std.mem.Allocator, code: []const u8, counts: *const [256]u32, sta
         var len = n;
         while (len > 0 and buf[len - 1] == null) len -= 1;
         if (len >= limit) return null;
-        if (len >= options.min_len) {
+        if (len >= options.min_len and fixedIn(buf[0..len]) >= options.min_fixed) {
             const p = buf[0..len];
             if (have_hits) {
                 var kept: usize = 0;
@@ -180,6 +182,12 @@ fn grow(arena: std.mem.Allocator, code: []const u8, counts: *const [256]u32, sta
         }
         if (layout.flow == .ret) return null;
     }
+}
+
+fn fixedIn(p: pattern.Pattern) usize {
+    var n: usize = 0;
+    for (p) |b| n += @intFromBool(b != null);
+    return n;
 }
 
 /// False if there are too many to keep. Jumps on the rarest fixed byte, since code is full of E8 and 48.
@@ -288,6 +296,21 @@ const tests = struct {
         const found = (try make(arena.allocator(), &c, base, base + 32, .{ .min_len = 2 })).?;
         var buf: [64]u8 = undefined;
         try testing.expectEqualStrings("31 C0", format(found.pattern, &buf));
+        try testing.expectEqual(0, found.resolve.len);
+    }
+
+    test "grows past wildcards for enough fixed bytes" {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        var c = code();
+        // mov eax, 5 ; mov ecx, 7 ; ret, unique at B8 and B9 alone
+        @memcpy(c[32..][0..11], &[_]u8{ 0xB8, 0x05, 0x00, 0x00, 0x00, 0xB9, 0x07, 0x00, 0x00, 0x00, 0xC3 });
+        var buf: [64]u8 = undefined;
+        const short = (try make(arena.allocator(), &c, base, base + 32, .{})).?;
+        try testing.expectEqualStrings("B8 ?? ?? ?? ?? B9", format(short.pattern, &buf));
+        // The call to it has only E8 and C3 before its ret, so it's the target that grows
+        const found = (try make(arena.allocator(), &c, base, base + 32, .{ .min_fixed = 3 })).?;
+        try testing.expectEqualStrings("B8 ?? ?? ?? ?? B9 ?? ?? ?? ?? C3", format(found.pattern, &buf));
         try testing.expectEqual(0, found.resolve.len);
     }
 
