@@ -495,8 +495,10 @@ test "Vulkan HDR pipeline" {
     try testing.expectEqual(gfx.ColorSpace.scrgb, state.output.color_space);
     try testing.expectEqual(@as(c_int, 1), state.output.mode());
     try testing.expect(state.output.sdr_white_nits >= 80);
-    // The draw callback made and bound it
-    try testing.expect(state.hdr_pipeline != std.mem.zeroes(@TypeOf(state.hdr_pipeline)));
+    // Drawn as SDR into our image and converted onto the game's, so the per-draw HDR pipeline isn't made
+    const comp = state.composite orelse return error.NoComposite;
+    try testing.expect(comp.pipeline != std.mem.zeroes(@TypeOf(comp.pipeline)));
+    try testing.expect(state.hdr_pipeline == std.mem.zeroes(@TypeOf(state.hdr_pipeline)));
 }
 
 // Vulkan viewports

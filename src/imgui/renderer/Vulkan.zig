@@ -12,6 +12,7 @@ const c = @import("../root.zig").c;
 const vulkan = gfx.vulkan;
 const Frame = gfx.Frame;
 const hdr = @import("hdr.zig");
+const Composite = @import("VulkanComposite.zig");
 const capture = @import("../capture.zig");
 const log = std.log.scoped(.tuft_imgui);
 
@@ -68,6 +69,25 @@ const Fns = struct {
     vkGetFenceStatus: *const Pfn(c.PFN_vkGetFenceStatus),
     vkCmdPipelineBarrier: *const Pfn(c.PFN_vkCmdPipelineBarrier),
     vkCmdCopyImageToBuffer: *const Pfn(c.PFN_vkCmdCopyImageToBuffer),
+    // HDR's texture and the pass that converts it
+    vkCreateImage: *const Pfn(c.PFN_vkCreateImage),
+    vkDestroyImage: *const Pfn(c.PFN_vkDestroyImage),
+    vkGetImageMemoryRequirements: *const Pfn(c.PFN_vkGetImageMemoryRequirements),
+    vkBindImageMemory: *const Pfn(c.PFN_vkBindImageMemory),
+    vkCreateSampler: *const Pfn(c.PFN_vkCreateSampler),
+    vkDestroySampler: *const Pfn(c.PFN_vkDestroySampler),
+    vkCreateDescriptorSetLayout: *const Pfn(c.PFN_vkCreateDescriptorSetLayout),
+    vkDestroyDescriptorSetLayout: *const Pfn(c.PFN_vkDestroyDescriptorSetLayout),
+    vkCreateDescriptorPool: *const Pfn(c.PFN_vkCreateDescriptorPool),
+    vkDestroyDescriptorPool: *const Pfn(c.PFN_vkDestroyDescriptorPool),
+    vkAllocateDescriptorSets: *const Pfn(c.PFN_vkAllocateDescriptorSets),
+    vkUpdateDescriptorSets: *const Pfn(c.PFN_vkUpdateDescriptorSets),
+    vkCreatePipelineLayout: *const Pfn(c.PFN_vkCreatePipelineLayout),
+    vkDestroyPipelineLayout: *const Pfn(c.PFN_vkDestroyPipelineLayout),
+    vkCmdBindDescriptorSets: *const Pfn(c.PFN_vkCmdBindDescriptorSets),
+    vkCmdSetViewport: *const Pfn(c.PFN_vkCmdSetViewport),
+    vkCmdSetScissor: *const Pfn(c.PFN_vkCmdSetScissor),
+    vkCmdDraw: *const Pfn(c.PFN_vkCmdDraw),
 
     fn load(device: vulkan.Device) ?Fns {
         var fns: Fns = undefined;
@@ -133,8 +153,13 @@ const State = struct {
     /// The swapchain's images can be copied out of.
     copyable: bool = false,
     copies: [2]Copy = @splat(.{}),
+    /// HDR's drawn through this, made with the rest when the output's HDR. Null in SDR, or when it
+    /// couldn't be made, which draws straight with the HDR pipeline instead.
+    composite: ?Composite = null,
+    /// Our image couldn't be made, so HDR stays on the HDR pipeline rather than setting up each frame.
+    straight_hdr: bool = false,
 
-    fn cDevice(self: *const State) c.VkDevice {
+    pub fn cDevice(self: *const State) c.VkDevice {
         return @ptrCast(self.device);
     }
 
@@ -181,6 +206,7 @@ const State = struct {
         self.format = swapchain.format;
         self.copyable = swapchain.copyable;
         try self.createRenderPass();
+        if (self.output.mode() != 0) self.composite = Composite.create(self) catch null;
 
         var pool_info = std.mem.zeroes(c.VkCommandPoolCreateInfo);
         pool_info.sType = c.VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -255,7 +281,8 @@ const State = struct {
         info.CheckVkResultFn = checkResult;
         info.MinImageCount = @max(2, swapchain.min_image_count);
         info.ImageCount = @max(info.MinImageCount, self.count);
-        info.PipelineInfoMain.RenderPass = self.render_pass;
+        // ImGui's pipeline's for whichever pass it draws in
+        info.PipelineInfoMain.RenderPass = if (self.composite) |comp| comp.render_pass else self.render_pass;
         info.PipelineInfoMain.Subpass = 0;
         info.PipelineInfoMain.MSAASamples = c.VK_SAMPLE_COUNT_1_BIT;
         c.ImGui_GetPlatformIO().*.Platform_CreateVkSurface = createSurface;
@@ -271,6 +298,8 @@ const State = struct {
         self.dropHdrPipeline();
         if (self.imgui) shutDownImGui();
         self.imgui = false;
+        if (self.composite) |*comp| comp.destroy(self);
+        self.composite = null;
         for (&self.copies) |*copy| copy.release(self);
         for (0..self.count) |i| {
             f.vkDestroySemaphore(device, self.drawn[i], null);
@@ -302,6 +331,18 @@ const State = struct {
         }
         const index = best orelse return null;
         return .{ .index = index, .coherent = props.memoryTypes[index].propertyFlags & c.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT != 0 };
+    }
+
+    /// Device-local, for our HDR image.
+    pub fn deviceMemoryType(self: *const State, bits: u32) ?u32 {
+        const get = vulkan.instanceProc(Pfn(c.PFN_vkGetPhysicalDeviceMemoryProperties), self.instance, "vkGetPhysicalDeviceMemoryProperties") orelse return null;
+        var props = std.mem.zeroes(c.VkPhysicalDeviceMemoryProperties);
+        get(@ptrCast(self.physical_device), &props);
+        for (0..props.memoryTypeCount) |i| {
+            if (bits & (@as(u32, 1) << @intCast(i)) == 0) continue;
+            if (props.memoryTypes[i].propertyFlags & c.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT != 0) return @intCast(i);
+        }
+        return null;
     }
 
     /// Images go back to how presents want them after.
@@ -646,20 +687,26 @@ pub fn beginFrame(self: *Vulkan, frame: *const Frame) bool {
     const s = self.state;
     // New swapchain, or the HDR pipeline needs remaking
     const changed = s.output.update(frame);
-    if (s.owner != native.swapchain) {
+    // ImGui's pipeline's made for the pass it draws in, so going to or from HDR sets up again
+    const wants_composite = s.output.mode() != 0;
+    const swapped = changed and s.owner != null and wants_composite != (s.composite != null) and !(wants_composite and s.straight_hdr);
+    if (s.owner != native.swapchain or swapped) {
         if (s.owner != null) s.tearDown();
         s.setUp(native.swapchain, native.queue) catch return false;
-    } else if (changed and !isNull(s.hdr_pipeline)) {
-        _ = s.fns.vkDeviceWaitIdle(s.cDevice());
+        if (wants_composite and s.composite == null) s.straight_hdr = true;
+    } else if (changed) {
+        if (!isNull(s.hdr_pipeline) or s.composite != null) _ = s.fns.vkDeviceWaitIdle(s.cDevice());
         s.dropHdrPipeline();
+        if (s.composite) |*comp| comp.makePipeline(s) catch {};
     }
     c.cImGui_ImplVulkan_NewFrame();
     return true;
 }
 
-/// HDR pipeline for the game window only.
+/// HDR's drawn through our image, else with the HDR pipeline. Game window only.
 pub fn drawStarted(self: *Vulkan) void {
-    if (self.state.imgui and self.state.output.mode() != 0) hdr.drawFirst(State.bindHdrPipeline, self.state);
+    const s = self.state;
+    if (s.imgui and s.output.mode() != 0 and s.composite == null) hdr.drawFirst(State.bindHdrPipeline, s);
 }
 
 pub fn render(self: *Vulkan, frame: *const Frame, draw_data: *c.ImDrawData, captures: *capture.Captures) void {
@@ -692,12 +739,31 @@ pub fn render(self: *Vulkan, frame: *const Frame, draw_data: *c.ImDrawData, capt
     if (taking.contains(.before)) s.recordCopy(cb, s.images[i], &s.copies[0], .before);
     var pass = std.mem.zeroes(c.VkRenderPassBeginInfo);
     pass.sType = c.VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    pass.renderPass = s.render_pass;
-    pass.framebuffer = s.framebuffers[i];
     pass.renderArea.extent = .{ .width = s.extent.width, .height = s.extent.height };
-    f.vkCmdBeginRenderPass(cb, &pass, c.VK_SUBPASS_CONTENTS_INLINE);
-    c.cImGui_ImplVulkan_RenderDrawData(draw_data, cb);
-    f.vkCmdEndRenderPass(cb);
+    if (s.composite) |*comp| {
+        // ImGui into ours as SDR, then that onto the game's image, converted
+        const clear = std.mem.zeroes(c.VkClearValue);
+        pass.renderPass = comp.render_pass;
+        pass.framebuffer = comp.framebuffer;
+        pass.clearValueCount = 1;
+        pass.pClearValues = &clear;
+        f.vkCmdBeginRenderPass(cb, &pass, c.VK_SUBPASS_CONTENTS_INLINE);
+        c.cImGui_ImplVulkan_RenderDrawData(draw_data, cb);
+        f.vkCmdEndRenderPass(cb);
+        pass.renderPass = s.render_pass;
+        pass.framebuffer = s.framebuffers[i];
+        pass.clearValueCount = 0;
+        pass.pClearValues = null;
+        f.vkCmdBeginRenderPass(cb, &pass, c.VK_SUBPASS_CONTENTS_INLINE);
+        comp.draw(s, cb);
+        f.vkCmdEndRenderPass(cb);
+    } else {
+        pass.renderPass = s.render_pass;
+        pass.framebuffer = s.framebuffers[i];
+        f.vkCmdBeginRenderPass(cb, &pass, c.VK_SUBPASS_CONTENTS_INLINE);
+        c.cImGui_ImplVulkan_RenderDrawData(draw_data, cb);
+        f.vkCmdEndRenderPass(cb);
+    }
     if (taking.contains(.after)) s.recordCopy(cb, s.images[i], &s.copies[1], .after);
     if (!ok(f.vkEndCommandBuffer(cb))) return;
 

@@ -19,6 +19,8 @@ device: *anyopaque,
 target: ?*d3d11.RenderTargetView = null,
 target_owner: ?*anyopaque = null,
 output: hdr.Output = .{},
+/// Set when our texture for HDR couldn't be made, so it's drawn straight with the HDR shader instead.
+straight_hdr: bool = false,
 copies: [2]Copy = @splat(.{}),
 
 /// A staging texture the GPU copies the back buffer into.
@@ -123,17 +125,22 @@ pub fn beginFrame(self: *D3d11, frame: *const Frame) bool {
     return true;
 }
 
-/// HDR shader for the game window only.
+/// HDR's drawn through a texture of ours, else with the HDR shader. Game window only.
 pub fn drawStarted(self: *D3d11) void {
-    if (self.output.mode() != 0) hdr.drawFirst(hdr.d3d11_callback, null);
+    if (self.output.mode() != 0 and self.straight_hdr) hdr.drawFirst(hdr.d3d11_callback, null);
 }
 
 pub fn render(self: *D3d11, frame: *const Frame, draw_data: *c.ImDrawData, captures: *capture.Captures) void {
     const native = d3d11.fromFrame(frame) orelse return;
     const target = self.target orelse return;
     self.copyAt(native, frame, .before, captures);
-    native.context.setRenderTarget(target);
+    const through = !self.straight_hdr and self.output.mode() != 0 and
+        hdr.tuft_imgui_hdr_dx11_begin(native.device, native.context, target);
+    if (!through) native.context.setRenderTarget(target);
     c.cImGui_ImplDX11_RenderDrawData(draw_data);
+    if (through) hdr.tuft_imgui_hdr_dx11_end(native.context, target);
+    // Couldn't make our texture, so next frame draws straight with the HDR shader
+    if (self.output.mode() != 0 and !through and !self.straight_hdr) self.straight_hdr = true;
     self.copyAt(native, frame, .after, captures);
 }
 

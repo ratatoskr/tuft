@@ -403,15 +403,21 @@ pub const PresentHook = struct {
     fn endResize(self: *PresentHook, swap_chain: *SwapChain) void {
         resize_depth -= 1;
         if (resize_depth != 0) return;
-        if (self.tracker.current(swap_chain)) |f| f.color_space = self.colorSpaceOf(swap_chain);
+        const space = self.colorSpaceOf(swap_chain);
+        const tracked = self.tracker.current(swap_chain);
+        log.info("dxgi: swap chain 0x{x} resized, {t}{s}", .{ @intFromPtr(swap_chain), space, if (tracked == null) ", not the one we draw on" else "" });
+        if (tracked) |f| f.color_space = space;
     }
 
     fn onSetColorSpace1(self: *PresentHook, h: *hook.TypedHook(SetColorSpace1Fn), swap_chain: *SwapChain, color_space: u32) HRESULT {
         const hr = h.original()(swap_chain, color_space);
         if (com.succeeded(hr)) {
             self.recordColorSpace(swap_chain, color_space);
-            if (self.tracker.current(swap_chain)) |f| f.color_space = self.colorSpaceOf(swap_chain);
-        }
+            const space = self.colorSpaceOf(swap_chain);
+            const tracked = self.tracker.current(swap_chain);
+            log.info("dxgi: swap chain 0x{x} set DXGI color space {d}, {t}{s}", .{ @intFromPtr(swap_chain), color_space, space, if (tracked == null) ", not the one we draw on" else "" });
+            if (tracked) |f| f.color_space = space;
+        } else log.info("dxgi: swap chain 0x{x} refused DXGI color space {d}", .{ @intFromPtr(swap_chain), color_space });
         return hr;
     }
 

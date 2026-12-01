@@ -18,6 +18,14 @@ void tuft_imgui_hdr_dx10_callback(const struct ImDrawList* list, const struct Im
 void tuft_imgui_hdr_dx11_callback(const struct ImDrawList* list, const struct ImDrawCmd* cmd);
 void tuft_imgui_hdr_dx12_callback(const struct ImDrawList* list, const struct ImDrawCmd* cmd);
 
+// D3D11: draws ImGui into an SDR texture of ours, then converts it onto `target`. Begin is false in SDR
+// or when it can't, for drawing straight to `target` with the callback.
+struct ID3D11Device;
+struct ID3D11DeviceContext;
+struct ID3D11RenderTargetView;
+bool tuft_imgui_hdr_dx11_begin(struct ID3D11Device* device, struct ID3D11DeviceContext* context, struct ID3D11RenderTargetView* target);
+void tuft_imgui_hdr_dx11_end(struct ID3D11DeviceContext* context, struct ID3D11RenderTargetView* target);
+
 #ifdef __cplusplus
 }
 #endif

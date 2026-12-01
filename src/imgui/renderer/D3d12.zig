@@ -47,6 +47,14 @@ const State = struct {
     target_owner: ?*anyopaque = null,
     output: hdr.Output = .{},
     copies: [2]Copy = @splat(.{}),
+    /// HDR's drawn into this as SDR, then converted onto the game's buffer. Made with the targets.
+    ui: ?*d3d12.Resource = null,
+    /// Its slot in `srv_heap`, kept once taken.
+    ui_srv: ?u32 = null,
+    width: u32 = 0,
+    height: u32 = 0,
+    /// Set when the texture couldn't be made, so HDR's drawn straight with the HDR pipeline instead.
+    straight_hdr: bool = false,
 
     fn create(native: d3d12.Native, format: u32) !*State {
         const device = native.device;
@@ -56,7 +64,7 @@ const State = struct {
             .flags = d3d12.DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         });
         errdefer com.release(srv_heap);
-        const rtv_heap = try device.createDescriptorHeap(&.{ .type = d3d12.DESCRIPTOR_HEAP_TYPE_RTV, .num_descriptors = max_buffers });
+        const rtv_heap = try device.createDescriptorHeap(&.{ .type = d3d12.DESCRIPTOR_HEAP_TYPE_RTV, .num_descriptors = max_buffers + 1 });
         errdefer com.release(rtv_heap);
         const fence = try device.createFence(0);
         errdefer com.release(fence);
@@ -110,6 +118,8 @@ const State = struct {
         var desc: dxgi.SwapChainDesc = .{};
         if (!com.succeeded(swap_chain.getDesc(&desc))) return error.D3d12CallFailed;
         const count = @min(desc.buffer_count, max_buffers);
+        self.width = desc.buffer_desc.width;
+        self.height = desc.buffer_desc.height;
         errdefer self.releaseTargets();
         for (0..count) |i| {
             const index: u32 = @intCast(i);
@@ -127,12 +137,46 @@ const State = struct {
         if (self.buffer_count == 0) return;
         self.waitIdle();
         for (&self.copies) |*copy| copy.release();
+        if (self.ui) |t| com.release(t);
+        self.ui = null;
         for (self.buffers[0..self.buffer_count]) |*b| {
             if (b.*) |buffer| com.release(buffer);
             b.* = null;
         }
         self.buffer_count = 0;
         self.target_owner = null;
+    }
+
+    /// Our texture for HDR, made the first time it's wanted after the targets are.
+    fn uiTexture(self: *State) ?*d3d12.Resource {
+        if (self.ui) |t| return t;
+        if (self.straight_hdr or self.width == 0 or self.height == 0) return null;
+        const slot = self.ui_srv orelse blk: {
+            var free = self.srv_used;
+            free.toggleAll();
+            const index = free.findFirstSet() orelse break :blk null;
+            self.srv_used.set(index);
+            self.ui_srv = @intCast(index);
+            break :blk self.ui_srv;
+        };
+        const index = slot orelse {
+            self.straight_hdr = true;
+            return null;
+        };
+        const made = hdr.tuft_imgui_hdr_dx12_texture(self.device, self.width, self.height, self.rtv(max_buffers).ptr, self.srvCpu(index)) orelse {
+            self.straight_hdr = true;
+            return null;
+        };
+        self.ui = @ptrCast(made);
+        return self.ui;
+    }
+
+    fn srvCpu(self: *const State, index: u32) usize {
+        return self.srv_heap.cpuStart().ptr + @as(usize, index) * self.srv_increment;
+    }
+
+    fn srvGpu(self: *const State, index: u32) u64 {
+        return self.srv_heap.gpuStart().ptr + @as(u64, index) * self.srv_increment;
     }
 
     fn allocSrv(info: [*c]c.ImGui_ImplDX12_InitInfo, cpu: [*c]c.D3D12_CPU_DESCRIPTOR_HANDLE, gpu: [*c]c.D3D12_GPU_DESCRIPTOR_HANDLE) callconv(.c) void {
@@ -272,10 +316,12 @@ pub fn beginFrame(self: *D3d12, frame: *const Frame) bool {
     return true;
 }
 
-/// Own pipeline for the game's format unless ImGui's 8-bit SDR one fits.
+/// Own pipeline for the game's format unless ImGui's 8-bit SDR one fits. HDR's drawn with ImGui's into
+/// our texture, then converted onto the game's buffer, unless the texture can't be made.
 pub fn drawStarted(self: *D3d12) void {
     const s = self.state;
-    if (s.output.mode() != 0 or s.format != dxgi.FORMAT_R8G8B8A8_UNORM) hdr.drawFirst(hdr.d3d12_callback, @ptrFromInt(s.format));
+    const through = s.output.mode() != 0 and s.uiTexture() != null;
+    if (!through and (s.output.mode() != 0 or s.format != dxgi.FORMAT_R8G8B8A8_UNORM)) hdr.drawFirst(hdr.d3d12_callback, @ptrFromInt(s.format));
 }
 
 pub fn render(self: *D3d12, frame: *const Frame, draw_data: *c.ImDrawData, captures: *capture.Captures) void {
@@ -305,13 +351,24 @@ pub fn render(self: *D3d12, frame: *const Frame, draw_data: *c.ImDrawData, captu
     } else {
         s.list.transition(buffer, d3d12.RESOURCE_STATE_PRESENT, d3d12.RESOURCE_STATE_RENDER_TARGET);
     }
-    s.list.setRenderTarget(s.rtv(index));
+    const ui = if (s.output.mode() != 0) s.ui else null;
+    if (ui) |t| {
+        s.list.transition(t, d3d12.RESOURCE_STATE_PIXEL_SHADER_RESOURCE, d3d12.RESOURCE_STATE_RENDER_TARGET);
+        hdr.tuft_imgui_hdr_dx12_clear(s.list, s.rtv(max_buffers).ptr);
+        s.list.setRenderTarget(s.rtv(max_buffers));
+    } else s.list.setRenderTarget(s.rtv(index));
     s.list.setDescriptorHeap(s.srv_heap);
     // ImGui's about to reuse the buffers it drew from `frames_in_flight` draws ago
     const slot = s.draw_at;
     s.fence.wait(s.draw_fences[slot]);
     c.cImGui_ImplDX12_RenderDrawData(draw_data, @ptrCast(s.list));
     s.draw_at = (slot + 1) % frames_in_flight;
+    if (ui) |t| {
+        s.list.transition(t, d3d12.RESOURCE_STATE_RENDER_TARGET, d3d12.RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        s.list.setRenderTarget(s.rtv(index));
+        s.list.setDescriptorHeap(s.srv_heap);
+        if (!hdr.tuft_imgui_hdr_dx12_composite(s.device, s.list, s.format, s.srvGpu(s.ui_srv.?), s.width, s.height)) s.straight_hdr = true;
+    }
     if (taking.contains(.after)) {
         s.list.transition(buffer, d3d12.RESOURCE_STATE_RENDER_TARGET, d3d12.RESOURCE_STATE_COPY_SOURCE);
         s.copies[1].record(s.list, buffer);
