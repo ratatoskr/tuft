@@ -1,7 +1,7 @@
 .{
     .name = .tuft,
     .version = "0.0.0",
-    .minimum_zig_version = "0.18.0-dev.1343+917888f26",
+    .minimum_zig_version = "0.18.0-dev.1345+048b3ec32",
     .fingerprint = 0xf3ec3b68ca38da0c,
     .paths = .{
         "src",
@@ -14,8 +14,8 @@
     },
     .dependencies = .{
         .salamander = .{
-            .url = "git+https://github.com/ratatoskr/salamander.git#300492ab3c2e00e00c533d54cf8b8271019c2420",
-            .hash = "salamander-0.0.1-6ZeDNm1aGQASMXmlkgM5HQe9avvFpABVpC_eQVmGxC9C",
+            .url = "git+https://github.com/ratatoskr/salamander.git#b20c00f03e8af8e518cc76869f542940ce6b23d7",
+            .hash = "salamander-0.0.1-6ZeDNm1aGQBkMkil9pPL6XaiZ5YYg_HlglFnmfissuOg",
         },
         .vulkan_headers = .{
             .url = "git+https://github.com/KhronosGroup/Vulkan-Headers?ref=v1.4.369#d277a0a3cda9c682708c93279f0c72cd6b0ae3f3",
