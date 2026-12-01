@@ -195,6 +195,31 @@ const tests = struct {
         try std.testing.expectEqual(2021, @as(*const TargetFn, @ptrCast(p2.ptr))(1, 2, 3, 4, 5, 6));
     }
 
+    test "forwards 32 pointer-sized args, most on the stack" {
+        try registry.init(std.testing.allocator);
+        defer registry.deinit();
+
+        const TargetFn = fn (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize) callconv(.c) usize;
+        var ctx_value: usize = 1000;
+        var mock_hook = std.mem.zeroes(Hook);
+        mock_hook.user_data = @intFromPtr(&ctx_value);
+
+        const Bridge = FnBridge(TargetFn, struct {
+            fn cb(ctx: *usize, h: *Hook, a0: usize, a1: usize, a2: usize, a3: usize, a4: usize, a5: usize, a6: usize, a7: usize, a8: usize, a9: usize, a10: usize, a11: usize, a12: usize, a13: usize, a14: usize, a15: usize, a16: usize, a17: usize, a18: usize, a19: usize, a20: usize, a21: usize, a22: usize, a23: usize, a24: usize, a25: usize, a26: usize, a27: usize, a28: usize, a29: usize, a30: usize, a31: usize) usize {
+                _ = h;
+                // Each by its place, so one out of order shows
+                const all = [_]usize{ a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31 };
+                var sum = ctx.*;
+                for (all, 1..) |a, i| sum += a * i;
+                return sum;
+            }
+        }.cb, *usize);
+
+        const page = try stubFor(Bridge, &mock_hook);
+        defer memory.pages.free(page);
+        try std.testing.expectEqual(12440, @as(*const TargetFn, @ptrCast(page.ptr))(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32));
+    }
+
     test "survives stack probe" {
         try registry.init(std.testing.allocator);
         defer registry.deinit();

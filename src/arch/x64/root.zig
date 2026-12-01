@@ -62,7 +62,7 @@ pub fn encodeIndirectCall(cell_addr: usize) [26]u8 {
 /// Room for the fn stub, its slots and its unwind info.
 pub const fn_stub_size = 320;
 /// Stack args a fn stub passes on, past the four in registers.
-pub const fn_stub_stack_slots = 16;
+pub const fn_stub_stack_slots = 28;
 
 // Calls the detour on a copy of the stack args, keeping every volatile register but RAX and XMM0
 comptime {
@@ -90,7 +90,8 @@ comptime {
         \\mov [r10], r11
         \\mov r11, [rbp + 8]
         \\mov [r10 + 8], r11
-        \\sub rsp, 160
+        // Shadow space and `fn_stub_stack_slots`, keeping RSP 16-byte aligned
+        \\sub rsp, 256
         // As many stack args as it takes, and there's stack above them
         \\mov r10, qword ptr gs:[8]
         \\lea r11, [rbp + 48]

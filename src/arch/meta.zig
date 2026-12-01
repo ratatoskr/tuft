@@ -144,7 +144,107 @@ pub fn Forwarder(comptime T: type, comptime Impl: type) type {
                 return Impl.invoke(.{ a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11 });
             }
         },
-        else => @compileError("Detours support at most 12 parameters"),
+        13 => struct {
+            pub fn detour(a0: P(0), a1: P(1), a2: P(2), a3: P(3), a4: P(4), a5: P(5), a6: P(6), a7: P(7), a8: P(8), a9: P(9), a10: P(10), a11: P(11), a12: P(12)) callconv(cc) R {
+                return Impl.invoke(.{ a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12 });
+            }
+        },
+        14 => struct {
+            pub fn detour(a0: P(0), a1: P(1), a2: P(2), a3: P(3), a4: P(4), a5: P(5), a6: P(6), a7: P(7), a8: P(8), a9: P(9), a10: P(10), a11: P(11), a12: P(12), a13: P(13)) callconv(cc) R {
+                return Impl.invoke(.{ a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13 });
+            }
+        },
+        15 => struct {
+            pub fn detour(a0: P(0), a1: P(1), a2: P(2), a3: P(3), a4: P(4), a5: P(5), a6: P(6), a7: P(7), a8: P(8), a9: P(9), a10: P(10), a11: P(11), a12: P(12), a13: P(13), a14: P(14)) callconv(cc) R {
+                return Impl.invoke(.{ a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14 });
+            }
+        },
+        16 => struct {
+            pub fn detour(a0: P(0), a1: P(1), a2: P(2), a3: P(3), a4: P(4), a5: P(5), a6: P(6), a7: P(7), a8: P(8), a9: P(9), a10: P(10), a11: P(11), a12: P(12), a13: P(13), a14: P(14), a15: P(15)) callconv(cc) R {
+                return Impl.invoke(.{ a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15 });
+            }
+        },
+        17 => struct {
+            pub fn detour(a0: P(0), a1: P(1), a2: P(2), a3: P(3), a4: P(4), a5: P(5), a6: P(6), a7: P(7), a8: P(8), a9: P(9), a10: P(10), a11: P(11), a12: P(12), a13: P(13), a14: P(14), a15: P(15), a16: P(16)) callconv(cc) R {
+                return Impl.invoke(.{ a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16 });
+            }
+        },
+        18 => struct {
+            pub fn detour(a0: P(0), a1: P(1), a2: P(2), a3: P(3), a4: P(4), a5: P(5), a6: P(6), a7: P(7), a8: P(8), a9: P(9), a10: P(10), a11: P(11), a12: P(12), a13: P(13), a14: P(14), a15: P(15), a16: P(16), a17: P(17)) callconv(cc) R {
+                return Impl.invoke(.{ a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17 });
+            }
+        },
+        19 => struct {
+            pub fn detour(a0: P(0), a1: P(1), a2: P(2), a3: P(3), a4: P(4), a5: P(5), a6: P(6), a7: P(7), a8: P(8), a9: P(9), a10: P(10), a11: P(11), a12: P(12), a13: P(13), a14: P(14), a15: P(15), a16: P(16), a17: P(17), a18: P(18)) callconv(cc) R {
+                return Impl.invoke(.{ a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18 });
+            }
+        },
+        20 => struct {
+            pub fn detour(a0: P(0), a1: P(1), a2: P(2), a3: P(3), a4: P(4), a5: P(5), a6: P(6), a7: P(7), a8: P(8), a9: P(9), a10: P(10), a11: P(11), a12: P(12), a13: P(13), a14: P(14), a15: P(15), a16: P(16), a17: P(17), a18: P(18), a19: P(19)) callconv(cc) R {
+                return Impl.invoke(.{ a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19 });
+            }
+        },
+        21 => struct {
+            pub fn detour(a0: P(0), a1: P(1), a2: P(2), a3: P(3), a4: P(4), a5: P(5), a6: P(6), a7: P(7), a8: P(8), a9: P(9), a10: P(10), a11: P(11), a12: P(12), a13: P(13), a14: P(14), a15: P(15), a16: P(16), a17: P(17), a18: P(18), a19: P(19), a20: P(20)) callconv(cc) R {
+                return Impl.invoke(.{ a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20 });
+            }
+        },
+        22 => struct {
+            pub fn detour(a0: P(0), a1: P(1), a2: P(2), a3: P(3), a4: P(4), a5: P(5), a6: P(6), a7: P(7), a8: P(8), a9: P(9), a10: P(10), a11: P(11), a12: P(12), a13: P(13), a14: P(14), a15: P(15), a16: P(16), a17: P(17), a18: P(18), a19: P(19), a20: P(20), a21: P(21)) callconv(cc) R {
+                return Impl.invoke(.{ a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21 });
+            }
+        },
+        23 => struct {
+            pub fn detour(a0: P(0), a1: P(1), a2: P(2), a3: P(3), a4: P(4), a5: P(5), a6: P(6), a7: P(7), a8: P(8), a9: P(9), a10: P(10), a11: P(11), a12: P(12), a13: P(13), a14: P(14), a15: P(15), a16: P(16), a17: P(17), a18: P(18), a19: P(19), a20: P(20), a21: P(21), a22: P(22)) callconv(cc) R {
+                return Impl.invoke(.{ a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22 });
+            }
+        },
+        24 => struct {
+            pub fn detour(a0: P(0), a1: P(1), a2: P(2), a3: P(3), a4: P(4), a5: P(5), a6: P(6), a7: P(7), a8: P(8), a9: P(9), a10: P(10), a11: P(11), a12: P(12), a13: P(13), a14: P(14), a15: P(15), a16: P(16), a17: P(17), a18: P(18), a19: P(19), a20: P(20), a21: P(21), a22: P(22), a23: P(23)) callconv(cc) R {
+                return Impl.invoke(.{ a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23 });
+            }
+        },
+        25 => struct {
+            pub fn detour(a0: P(0), a1: P(1), a2: P(2), a3: P(3), a4: P(4), a5: P(5), a6: P(6), a7: P(7), a8: P(8), a9: P(9), a10: P(10), a11: P(11), a12: P(12), a13: P(13), a14: P(14), a15: P(15), a16: P(16), a17: P(17), a18: P(18), a19: P(19), a20: P(20), a21: P(21), a22: P(22), a23: P(23), a24: P(24)) callconv(cc) R {
+                return Impl.invoke(.{ a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24 });
+            }
+        },
+        26 => struct {
+            pub fn detour(a0: P(0), a1: P(1), a2: P(2), a3: P(3), a4: P(4), a5: P(5), a6: P(6), a7: P(7), a8: P(8), a9: P(9), a10: P(10), a11: P(11), a12: P(12), a13: P(13), a14: P(14), a15: P(15), a16: P(16), a17: P(17), a18: P(18), a19: P(19), a20: P(20), a21: P(21), a22: P(22), a23: P(23), a24: P(24), a25: P(25)) callconv(cc) R {
+                return Impl.invoke(.{ a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25 });
+            }
+        },
+        27 => struct {
+            pub fn detour(a0: P(0), a1: P(1), a2: P(2), a3: P(3), a4: P(4), a5: P(5), a6: P(6), a7: P(7), a8: P(8), a9: P(9), a10: P(10), a11: P(11), a12: P(12), a13: P(13), a14: P(14), a15: P(15), a16: P(16), a17: P(17), a18: P(18), a19: P(19), a20: P(20), a21: P(21), a22: P(22), a23: P(23), a24: P(24), a25: P(25), a26: P(26)) callconv(cc) R {
+                return Impl.invoke(.{ a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26 });
+            }
+        },
+        28 => struct {
+            pub fn detour(a0: P(0), a1: P(1), a2: P(2), a3: P(3), a4: P(4), a5: P(5), a6: P(6), a7: P(7), a8: P(8), a9: P(9), a10: P(10), a11: P(11), a12: P(12), a13: P(13), a14: P(14), a15: P(15), a16: P(16), a17: P(17), a18: P(18), a19: P(19), a20: P(20), a21: P(21), a22: P(22), a23: P(23), a24: P(24), a25: P(25), a26: P(26), a27: P(27)) callconv(cc) R {
+                return Impl.invoke(.{ a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27 });
+            }
+        },
+        29 => struct {
+            pub fn detour(a0: P(0), a1: P(1), a2: P(2), a3: P(3), a4: P(4), a5: P(5), a6: P(6), a7: P(7), a8: P(8), a9: P(9), a10: P(10), a11: P(11), a12: P(12), a13: P(13), a14: P(14), a15: P(15), a16: P(16), a17: P(17), a18: P(18), a19: P(19), a20: P(20), a21: P(21), a22: P(22), a23: P(23), a24: P(24), a25: P(25), a26: P(26), a27: P(27), a28: P(28)) callconv(cc) R {
+                return Impl.invoke(.{ a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28 });
+            }
+        },
+        30 => struct {
+            pub fn detour(a0: P(0), a1: P(1), a2: P(2), a3: P(3), a4: P(4), a5: P(5), a6: P(6), a7: P(7), a8: P(8), a9: P(9), a10: P(10), a11: P(11), a12: P(12), a13: P(13), a14: P(14), a15: P(15), a16: P(16), a17: P(17), a18: P(18), a19: P(19), a20: P(20), a21: P(21), a22: P(22), a23: P(23), a24: P(24), a25: P(25), a26: P(26), a27: P(27), a28: P(28), a29: P(29)) callconv(cc) R {
+                return Impl.invoke(.{ a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29 });
+            }
+        },
+        31 => struct {
+            pub fn detour(a0: P(0), a1: P(1), a2: P(2), a3: P(3), a4: P(4), a5: P(5), a6: P(6), a7: P(7), a8: P(8), a9: P(9), a10: P(10), a11: P(11), a12: P(12), a13: P(13), a14: P(14), a15: P(15), a16: P(16), a17: P(17), a18: P(18), a19: P(19), a20: P(20), a21: P(21), a22: P(22), a23: P(23), a24: P(24), a25: P(25), a26: P(26), a27: P(27), a28: P(28), a29: P(29), a30: P(30)) callconv(cc) R {
+                return Impl.invoke(.{ a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30 });
+            }
+        },
+        32 => struct {
+            pub fn detour(a0: P(0), a1: P(1), a2: P(2), a3: P(3), a4: P(4), a5: P(5), a6: P(6), a7: P(7), a8: P(8), a9: P(9), a10: P(10), a11: P(11), a12: P(12), a13: P(13), a14: P(14), a15: P(15), a16: P(16), a17: P(17), a18: P(18), a19: P(19), a20: P(20), a21: P(21), a22: P(22), a23: P(23), a24: P(24), a25: P(25), a26: P(26), a27: P(27), a28: P(28), a29: P(29), a30: P(30), a31: P(31)) callconv(cc) R {
+                return Impl.invoke(.{ a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31 });
+            }
+        },
+        else => @compileError("Detours support at most 32 parameters"),
     };
 }
 
