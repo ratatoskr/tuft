@@ -76,7 +76,7 @@ fn noneFind(_: ?*anyopaque, _: usize, _: usize, _: []Claim) usize {
     return 0;
 }
 
-var list: sys.sync.SharedList(Claim) = .{};
+var list: sys.SharedList(Claim) = .{};
 const lock = &list.lock;
 const claims = &list.items;
 var allocator: ?std.mem.Allocator = null;

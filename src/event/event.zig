@@ -3,6 +3,7 @@
 const std = @import("std");
 
 const meta = @import("tuft_arch").meta;
+const Mutex = @import("tuft_sys").sync.Mutex;
 const Scope = @import("Scope.zig");
 
 pub const Options = struct {
@@ -80,7 +81,7 @@ pub fn Event(comptime Signature: type) type {
         epoch: std.atomic.Value(u32) = .init(0),
         readers: [2]std.atomic.Value(u32) = .{ .init(0), .init(0) },
         /// Serializes list changes. Dispatch never takes it.
-        writing: std.atomic.Value(bool) = .init(false),
+        writing: Mutex = .{},
         // Guarded by `writing`
         next_id: u64 = 1,
         /// Old snapshots a dispatch might still read.
@@ -237,17 +238,9 @@ pub fn Event(comptime Signature: type) type {
             while (self.readers[slot].load(.seq_cst) != 0) std.Thread.yield() catch {};
         }
 
-        fn lock(self: *Self) void {
-            while (self.writing.cmpxchgWeak(false, true, .acquire, .monotonic) != null) std.Thread.yield() catch {};
-        }
-
-        fn unlock(self: *Self) void {
-            self.writing.store(false, .release);
-        }
-
         fn add(self: *Self, entry: Entry) !u64 {
-            self.lock();
-            defer self.unlock();
+            self.writing.lock();
+            defer self.writing.unlock();
 
             const current = self.liveEntries();
             const new = try self.createSnapshot(current.live + 1);
@@ -278,8 +271,8 @@ pub fn Event(comptime Signature: type) type {
         }
 
         fn remove(self: *Self, id: u64) void {
-            self.lock();
-            defer self.unlock();
+            self.writing.lock();
+            defer self.writing.unlock();
 
             const current = self.liveEntries();
             const target = for (current.entries) |*entry| {

@@ -1,23 +1,41 @@
-//! A FIFO lock handed straight to the longest waiter on unlock, so nobody cuts in. Not reentrant.
-//! Threads wait with `lock`. Anything else, like a fiber or promise, brings a `Waiter` to `lockOr`.
+//! A FIFO lock handed straight to the longest waiter, so nobody cuts in. Any thread can unlock it.
+//! Threads wait with `lock`; anything else, like a task, brings a `Waiter` to `lockOr`.
 
 const Mutex = @This();
 
 const std = @import("std");
 const atomic = @import("tuft_arch").atomic;
+const SpinLock = atomic.SpinLock;
 
-const native = @import("win/root.zig");
+const Signal = @import("win/root.zig").sync.Signal;
 
 held: atomic.Value(bool) = .init(false),
 /// Under `guard`. Only waiters while `held`, so letting go always has someone to hand it to or not.
 head: ?*Waiter = null,
 tail: ?*Waiter = null,
-guard: atomic.Value(bool) = .init(false),
+guard: SpinLock = .{},
 
+/// Something waiting in line, like a thread or task.
 pub const Waiter = struct {
-    /// Called once the lock's yours, from the thread that let go of it. Keep it short.
+    /// Called on its turn, from the thread that let go. Keep it short.
     wake: *const fn (w: *Waiter) void,
     next: ?*Waiter = null,
+};
+
+/// A thread's own `Waiter`. `wait` blocks till it's woken.
+pub const ThreadWaiter = struct {
+    waiter: Waiter = .{ .wake = wake },
+    signal: Signal = .{},
+
+    pub fn wait(self: *ThreadWaiter) void {
+        _ = self.signal.wait(null);
+    }
+
+    /// Only sets the signal, since the waiter can go straight after.
+    fn wake(w: *Waiter) void {
+        const self: *ThreadWaiter = @alignCast(@fieldParentPtr("waiter", w));
+        self.signal.set();
+    }
 };
 
 pub fn tryLock(self: *Mutex) bool {
@@ -26,8 +44,8 @@ pub fn tryLock(self: *Mutex) bool {
 
 /// True if it's yours now. Otherwise `w` queues and `w.wake` runs once it is; `w` must stay put till then or `cancel`.
 pub fn lockOr(self: *Mutex, w: *Waiter) bool {
-    self.acquireGuard();
-    defer self.releaseGuard();
+    self.guard.lock();
+    defer self.guard.unlock();
     if (self.tryLock()) return true;
     w.next = null;
     if (self.tail) |t| t.next = w else self.head = w;
@@ -37,8 +55,8 @@ pub fn lockOr(self: *Mutex, w: *Waiter) bool {
 
 /// Takes `w` out of line. False if the lock was already handed to it (`wake` runs or ran), so it's `w`'s to unlock.
 pub fn cancel(self: *Mutex, w: *Waiter) bool {
-    self.acquireGuard();
-    defer self.releaseGuard();
+    self.guard.lock();
+    defer self.guard.unlock();
     var prev: ?*Waiter = null;
     var at = self.head;
     while (at) |cur| : ({
@@ -56,8 +74,8 @@ pub fn cancel(self: *Mutex, w: *Waiter) bool {
 /// Hands it to the longest waiter, if there's one.
 pub fn unlock(self: *Mutex) void {
     const next = blk: {
-        self.acquireGuard();
-        defer self.releaseGuard();
+        self.guard.lock();
+        defer self.guard.unlock();
         const w = self.head orelse {
             self.held.store(false, .release);
             return;
@@ -76,35 +94,9 @@ pub fn lock(self: *Mutex) void {
         if (self.tryLock()) return;
         std.atomic.spinLoopHint();
     }
-    var w: ThreadWaiter = .{ .signal = native.sync.Signal.init() catch return self.lockSpinning() };
-    defer w.signal.deinit();
+    var w: ThreadWaiter = .{};
     if (self.lockOr(&w.waiter)) return;
-    while (!w.handed.load(.acquire)) _ = w.signal.wait(null);
-}
-
-/// Without an event to wait on.
-fn lockSpinning(self: *Mutex) void {
-    while (!self.tryLock()) native.thread.sleepMs(0);
-}
-
-const ThreadWaiter = struct {
-    waiter: Waiter = .{ .wake = wake },
-    signal: native.sync.Signal,
-    handed: atomic.Value(bool) = .init(false),
-
-    fn wake(w: *Waiter) void {
-        const self: *ThreadWaiter = @alignCast(@fieldParentPtr("waiter", w));
-        self.handed.store(true, .release);
-        self.signal.set();
-    }
-};
-
-fn acquireGuard(self: *Mutex) void {
-    while (self.guard.cmpxchgWeak(false, true, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
-}
-
-fn releaseGuard(self: *Mutex) void {
-    self.guard.store(false, .release);
+    w.wait();
 }
 
 const testing = std.testing;

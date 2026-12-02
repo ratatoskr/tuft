@@ -8,7 +8,6 @@ pub const Scope = @import("Scope.zig");
 pub const Owner = @import("Owner.zig");
 pub const Mailbox = @import("Mailbox.zig").Mailbox;
 pub const TaskQueue = @import("TaskQueue.zig");
-pub const once = @import("once.zig");
 
 test {
     std.testing.refAllDecls(@This());
@@ -17,5 +16,4 @@ test {
     _ = Owner;
     _ = @import("Mailbox.zig");
     _ = TaskQueue;
-    _ = once;
 }

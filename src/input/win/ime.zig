@@ -11,7 +11,7 @@ const win = sys.win;
 const tuft_window = @import("tuft_window");
 
 const Window = @import("../Window.zig");
-const SpinLock = @import("blocker.zig").SpinLock;
+const SpinLock = sys.sync.SpinLock;
 
 const log = std.log.scoped(.tuft_input);
 

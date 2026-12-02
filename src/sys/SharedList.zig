@@ -1,6 +1,6 @@
 const std = @import("std");
 
-const RwLock = @import("root.zig").sync.RwLock;
+const RwLock = @import("win/root.zig").sync.RwLock;
 
 /// A list behind a lock that tools copy out of, like what's hooked.
 pub fn SharedList(comptime T: type) type {

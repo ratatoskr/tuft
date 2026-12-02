@@ -110,8 +110,9 @@ const Dialog = struct {
         defer if (stand_in) |h| destroy(h);
         const noted = DialogThreads.note();
         defer DialogThreads.forget(noted);
-        var watching = Watch.start(owner, alive);
-        defer if (watching) |*w| w.stop();
+        var watching: Watch = .{};
+        watching.start(owner, alive);
+        defer watching.stop();
         const shown = d.vtable.Show(d, owner orelse stand_in);
         if (shown == win.HRESULT_CANCELLED) return null;
         if (shown < 0) return error.DialogFailed;
@@ -176,30 +177,25 @@ const StandIn = struct {
 
 /// Calls `alive` while the dialog's thread still answers, see `FileDialog.alive`.
 const Watch = struct {
-    done: sync.Signal,
-    thread: std.Thread,
+    done: sync.Signal = .{},
+    thread: ?std.Thread = null,
 
     const interval_ms = 500;
 
-    /// Null if there's nothing to call, or no thread for it, which only means no calls.
-    fn start(owner_: ?Handle, alive_: ?window.FileDialog.Alive) ?Watch {
-        const alive = alive_ orelse return null;
-        const owner = owner_ orelse return null;
-        const done = sync.Signal.init() catch return null;
-        const thread = std.Thread.spawn(.{}, run, .{ done, owner, alive }) catch {
-            done.deinit();
-            return null;
-        };
-        return .{ .done = done, .thread = thread };
+    /// Unless there's nothing to call or no thread. Stays put till `stop`.
+    fn start(self: *Watch, owner_: ?Handle, alive_: ?window.FileDialog.Alive) void {
+        const alive = alive_ orelse return;
+        const owner = owner_ orelse return;
+        self.thread = std.Thread.spawn(.{}, run, .{ &self.done, owner, alive }) catch null;
     }
 
     fn stop(self: *Watch) void {
+        const t = self.thread orelse return;
         self.done.set();
-        self.thread.join();
-        self.done.deinit();
+        t.join();
     }
 
-    fn run(done: sync.Signal, owner: Handle, alive: window.FileDialog.Alive) void {
+    fn run(done: *sync.Signal, owner: Handle, alive: window.FileDialog.Alive) void {
         while (!done.wait(interval_ms)) {
             if (responds(owner)) alive.func(alive.ctx);
         }
@@ -317,7 +313,9 @@ test "a file dialog's watch only calls while its thread answers" {
         }
     };
     var count: Count = .{};
-    var watching = Watch.start(hwnd, .{ .ctx = &count, .func = Count.add }).?;
+    var watching: Watch = .{};
+    watching.start(hwnd, .{ .ctx = &count, .func = Count.add });
+    try std.testing.expect(watching.thread != null);
     defer watching.stop();
 
     // Pumping, like a dialog's modal loop

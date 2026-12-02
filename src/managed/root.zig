@@ -452,6 +452,26 @@ pub const Runtime = union(Kind) {
         }
     }
 
+    /// The object behind one of the game's handles, like `GCHandle.ToIntPtr` gives.
+    pub fn gameHandleTarget(self: *const Runtime, gc: usize) ?*Object {
+        return switch (self.*) {
+            inline else => |*r| r.gameHandleTarget(gc),
+        };
+    }
+
+    /// A pinned handle of ours on what one of the game's holds, before it can move.
+    pub fn pinGameHandle(self: *const Runtime, gc: usize) u32 {
+        return switch (self.*) {
+            inline else => |*r| r.pinGameHandle(gc),
+        };
+    }
+
+    pub fn freeGameHandle(self: *const Runtime, gc: usize) void {
+        switch (self.*) {
+            inline else => |*r| r.freeGameHandle(gc),
+        }
+    }
+
     /// ECMA-335 MethodImplAttributes.
     pub fn methodImplFlags(self: *const Runtime, m: *Method) u32 {
         return switch (self.*) {
@@ -474,7 +494,8 @@ pub const Runtime = union(Kind) {
             if (!std.mem.eql(u8, self.methodName(m), method)) continue;
             if (self.methodImplFlags(m) & h.method_internal_call == 0) continue;
             switch (self.*) {
-                .coreclr => return null,
+                // Its own are FCalls, which take what the runtime does, not C# callers
+                .coreclr => continue,
                 .mono => |*r| return r.icallOf(m),
                 .il2cpp => |*r| {
                     // Some are registered with their signature, like `Class::name(System.Int32,UnityEngine.Vector3&)`
@@ -492,7 +513,53 @@ pub const Runtime = union(Kind) {
                 },
             }
         }
-        return null;
+        // Unity on CoreCLR has no externs for its engine calls, but a table of them
+        return if (self.* == .coreclr) self.unityBinding(c, method) else null;
+    }
+
+    /// Unity's CoreCLR engine call table, `<Module>_BindingsFunctionPointers._functionPtrs`. Null elsewhere.
+    fn unityBinding(self: *const Runtime, c: *Class, method: []const u8) ?usize {
+        const image = self.classImage(c) orelse return null;
+        var name_buf: [256]u8 = undefined;
+        var w: std.Io.Writer = .fixed(&name_buf);
+        // CoreCLR's image names keep their file's extension
+        const image_name = self.imageName(image);
+        const module = if (std.ascii.endsWithIgnoreCase(image_name, ".dll")) image_name[0 .. image_name.len - 4] else image_name;
+        for (module) |ch| w.writeByte(if (ch == '.') '_' else ch) catch return null;
+        w.writeAll("_BindingsFunctionPointers") catch return null;
+        w.writeByte(0) catch return null;
+        const table_name: [*:0]const u8 = @ptrCast(w.buffered().ptr);
+        const table = self.findClass(image, "", table_name) orelse return null;
+        const ptrs = self.findField(table, "_functionPtrs") orelse return null;
+        const at = self.staticAddress(ptrs) catch return null;
+        const base = @as(*const usize, @ptrFromInt(at)).*;
+        if (base == 0) return null;
+        var struct_buf: [288]u8 = undefined;
+        const struct_name = std.fmt.bufPrintSentinel(&struct_buf, "{s}+NativeFunctionPtrs", .{std.mem.span(table_name)}, 0) catch return null;
+        const functions = self.findClass(image, "", struct_name) orelse return null;
+        var field_buf: [256]u8 = undefined;
+        const field_name = std.fmt.bufPrint(&field_buf, "{s}_method_ptr", .{method}) catch return null;
+        // Classes share names, like `get_rotation_Injected`, so the method says which is its
+        const f = self.bindingField(c, method, functions, field_name) orelse return null;
+        // Offsets count the object header, which an unboxed struct hasn't got
+        const offset = self.fieldOffset(f) - @sizeOf(usize);
+        const function = @as(*const usize, @ptrFromInt(base + offset)).*;
+        return if (function == 0) null else function;
+    }
+
+    /// The table field `class::method` calls through, from its IL, else by name. Null if the class hasn't it.
+    fn bindingField(self: *const Runtime, c: *Class, method: []const u8, functions: *Class, field_name: []const u8) ?*Field {
+        var has = false;
+        var it = self.methods(c);
+        while (it.next()) |m| {
+            if (!std.mem.eql(u8, self.methodName(m), method)) continue;
+            has = true;
+            for (self.coreclr.ilFields(m)) |at| {
+                const f: *Field = @ptrFromInt(at);
+                if (self.coreclr.reflector.fieldOwner(at) == @intFromPtr(functions) and std.mem.eql(u8, self.fieldName(f), field_name)) return f;
+            }
+        }
+        return if (has) self.findField(functions, field_name) else null;
     }
 
     /// `Namespace.Name` in whichever image has it. Not nested classes.

@@ -6,6 +6,7 @@ const std = @import("std");
 const SpinLock = @import("tuft_arch").atomic.SpinLock;
 
 const win = @import("api.zig");
+const sync = @import("sync.zig");
 
 /// Names are only valid during the call.
 pub const Module = struct {
@@ -50,7 +51,7 @@ lock: SpinLock = .{},
 queue: [queue_len]Pending = @splat(.{}),
 queued: usize = 0,
 dropped: std.atomic.Value(u32) = .init(0),
-wake: win.HANDLE,
+wake: sync.Signal = .{},
 stop: std.atomic.Value(bool) = .init(false),
 thread: ?std.Thread = null,
 
@@ -59,9 +60,7 @@ const log = std.log.scoped(.tuft_sys);
 pub fn create(allocator: std.mem.Allocator, listener: Listener) !*LoadWatch {
     const self = try allocator.create(LoadWatch);
     errdefer allocator.destroy(self);
-    const wake = win.CreateEventW(null, .FALSE, .FALSE, null) orelse return error.CreateEventFailed;
-    errdefer win.CloseHandle(wake);
-    self.* = .{ .allocator = allocator, .listener = listener, .wake = wake };
+    self.* = .{ .allocator = allocator, .listener = listener };
     if (listener.ready != null) self.thread = try std.Thread.spawn(.{}, run, .{self});
     errdefer self.stopThread();
     if (win.LdrRegisterDllNotification(0, notified, self, &self.cookie) != .SUCCESS) return error.RegisterFailed;
@@ -73,14 +72,13 @@ pub fn destroy(self: *LoadWatch) void {
     // Takes the loader lock, so no `loaded` is running after this
     if (self.cookie) |c| _ = win.LdrUnregisterDllNotification(c);
     self.stopThread();
-    win.CloseHandle(self.wake);
     self.allocator.destroy(self);
 }
 
 fn stopThread(self: *LoadWatch) void {
     const t = self.thread orelse return;
     self.stop.store(true, .release);
-    _ = win.SetEvent(self.wake);
+    self.wake.set();
     t.join();
     self.thread = null;
 }
@@ -99,8 +97,8 @@ fn notified(reason: u32, data: *const win.LDR_DLL_NOTIFICATION_DATA, ctx: ?*anyo
     if (!self.listener.loaded(self.listener.ctx, &module) or self.listener.ready == null) return;
     if (module.path.len > win.MAX_PATH) return;
 
-    self.acquire();
-    defer self.release();
+    self.lock.lock();
+    defer self.lock.unlock();
     if (self.queued == queue_len) {
         _ = self.dropped.fetchAdd(1, .monotonic);
         return;
@@ -113,12 +111,12 @@ fn notified(reason: u32, data: *const win.LDR_DLL_NOTIFICATION_DATA, ctx: ?*anyo
     p.base = module.base;
     p.size = module.size;
     self.queued += 1;
-    _ = win.SetEvent(self.wake);
+    self.wake.set();
 }
 
 fn run(self: *LoadWatch) void {
     while (true) {
-        _ = win.WaitForSingleObject(self.wake, win.INFINITE);
+        _ = self.wake.wait(null);
         if (self.stop.load(.acquire)) return;
         if (self.dropped.swap(0, .monotonic) != 0) log.warn("Too many DLLs loading at once; some weren't reported ready", .{});
         while (self.take()) |p| {
@@ -132,21 +130,13 @@ fn run(self: *LoadWatch) void {
 }
 
 fn take(self: *LoadWatch) ?Pending {
-    self.acquire();
-    defer self.release();
+    self.lock.lock();
+    defer self.lock.unlock();
     if (self.queued == 0) return null;
     const p = self.queue[0];
     std.mem.copyForwards(Pending, self.queue[0 .. self.queued - 1], self.queue[1..self.queued]);
     self.queued -= 1;
     return p;
-}
-
-fn acquire(self: *LoadWatch) void {
-    self.lock.lock();
-}
-
-fn release(self: *LoadWatch) void {
-    self.lock.unlock();
 }
 
 const tests = struct {

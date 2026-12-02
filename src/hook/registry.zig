@@ -13,7 +13,7 @@ pub const INVALID_HOOK_ID: u64 = 0;
 var next_id: arch.atomic.Value(u64) = .init(42);
 
 /// Its lock guards everything here.
-var hooks: sys.sync.SharedList(*Hook) = .{};
+var hooks: sys.SharedList(*Hook) = .{};
 const rwlock = &hooks.lock;
 var patches: std.ArrayList(*Patch) = .empty;
 var global_allocator: ?std.mem.Allocator = null;

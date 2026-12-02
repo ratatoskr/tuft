@@ -39,13 +39,15 @@ pub fn take(handle: u32) usize {
 }
 
 test "pointer handles get u32 slots, reused once freed" {
-    const a = put(0x2b9_ff7e_0d20).?;
-    const b = put(0x2ba_0000_0010).?;
+    // Past 32 bits where pointers are
+    const big: usize = if (@sizeOf(usize) == 8) 0x2b9_ff7e_0d20 else 0xff7e_0d20;
+    const a = put(big).?;
+    const b = put(big + 0x10).?;
     try std.testing.expect(a != b);
-    try std.testing.expectEqual(0x2b9_ff7e_0d20, get(a));
-    try std.testing.expectEqual(0x2b9_ff7e_0d20, take(a));
+    try std.testing.expectEqual(big, get(a));
+    try std.testing.expectEqual(big, take(a));
     try std.testing.expectEqual(0, get(a));
-    try std.testing.expectEqual(a, put(0x2bb_0000_0020).?);
+    try std.testing.expectEqual(a, put(big + 0x20).?);
     try std.testing.expectEqual(0, get(0));
     try std.testing.expectEqual(0, get(999));
     _ = take(a);

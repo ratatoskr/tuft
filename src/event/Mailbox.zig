@@ -16,8 +16,8 @@ pub fn Mailbox(comptime T: type, comptime capacity_: usize) type {
         closed: bool = false,
 
         pub fn push(self: *Self, item: T) PushError!void {
-            self.acquire();
-            defer self.release();
+            self.lock.lock();
+            defer self.lock.unlock();
             if (self.closed) return error.Closed;
             if (self.len == capacity) return error.QueueFull;
             self.items[self.len] = item;
@@ -26,8 +26,8 @@ pub fn Mailbox(comptime T: type, comptime capacity_: usize) type {
 
         /// Replaces the newest item if `item` supersedes it.
         pub fn pushCoalesced(self: *Self, item: T, comptime supersedes: fn (newer: T, older: T) bool) PushError!void {
-            self.acquire();
-            defer self.release();
+            self.lock.lock();
+            defer self.lock.unlock();
             if (self.closed) return error.Closed;
             if (self.len > 0 and supersedes(item, self.items[self.len - 1])) {
                 self.items[self.len - 1] = item;
@@ -40,8 +40,8 @@ pub fn Mailbox(comptime T: type, comptime capacity_: usize) type {
 
         /// Oldest first.
         pub fn drain(self: *Self, out: *[capacity]T) []T {
-            self.acquire();
-            defer self.release();
+            self.lock.lock();
+            defer self.lock.unlock();
             const n = self.len;
             @memcpy(out[0..n], self.items[0..n]);
             self.len = 0;
@@ -50,21 +50,14 @@ pub fn Mailbox(comptime T: type, comptime capacity_: usize) type {
 
         /// Refuses more pushes and drops what's queued. Returns how many.
         pub fn close(self: *Self) usize {
-            self.acquire();
-            defer self.release();
+            self.lock.lock();
+            defer self.lock.unlock();
             const dropped = self.len;
             self.len = 0;
             self.closed = true;
             return dropped;
         }
 
-        fn acquire(self: *Self) void {
-            self.lock.lock();
-        }
-
-        fn release(self: *Self) void {
-            self.lock.unlock();
-        }
     };
 }
 

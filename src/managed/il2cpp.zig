@@ -320,6 +320,18 @@ pub const Il2Cpp = struct {
         if (gc != 0) self.api.gchandle_free(gc);
     }
 
+    pub fn gameHandleTarget(self: *const Il2Cpp, gc: usize) ?*Object {
+        return self.api.gchandle_get_target(gc);
+    }
+
+    pub fn pinGameHandle(self: *const Il2Cpp, gc: usize) u32 {
+        return self.newHandle(self.gameHandleTarget(gc) orelse return 0, true);
+    }
+
+    pub fn freeGameHandle(self: *const Il2Cpp, gc: usize) void {
+        self.api.gchandle_free(gc);
+    }
+
     pub fn methodImplFlags(self: *const Il2Cpp, m: *Method) u32 {
         var iflags: u32 = 0;
         _ = self.api.method_get_flags(m, &iflags);

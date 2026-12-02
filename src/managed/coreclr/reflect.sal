@@ -55,6 +55,8 @@ trait Reflector {
     u32 methodImplFlags(usize method);
     // Where calls to it go, compiled first. 0 for abstract methods and open generics.
     usize methodPointer(usize method);
+    // The fields its IL reads or writes, in order. Empty if it has no IL.
+    []usize ilFields(usize method);
 
     // Objects are their addresses, which the garbage collector can move, so each is only good till
     // it next runs. What these give back is kept alive a little while, for the caller to hold.
@@ -73,8 +75,10 @@ trait Reflector {
     // class, an interface or an open generic. Construct it before it moves, or make it with
     // `invoke` on a constructor instead.
     usize newObject(usize type);
-    // A GCHandle. A pinned one keeps it from moving, which only arrays and strings of plain values allow.
+    // A GCHandle. A pinned one keeps it from moving. 0 if it can't.
     usize newHandle(usize obj, bool pinned);
+    // A pinned GCHandle on what another handle holds, so it can't move in between. 0 if none.
+    usize pinHandleTarget(usize handle);
     usize handleTarget(usize handle);
     void freeHandle(usize handle);
     // The System.Type

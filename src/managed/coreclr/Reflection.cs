@@ -337,6 +337,48 @@ sealed unsafe class Reflection : IReflector
 
     public uint MethodImplFlags(nuint method) => (uint)(MethodOf(method)?.MethodImplementationFlags ?? 0);
 
+    static readonly Dictionary<ushort, OpCode> opCodes = typeof(OpCodes).GetFields(BindingFlags.Public | BindingFlags.Static)
+        .Select(f => (OpCode)f.GetValue(null)!).ToDictionary(o => (ushort)o.Value);
+
+    public nuint[] IlFields(nuint method)
+    {
+        if (MethodOf(method) is not { } m || m.GetMethodBody()?.GetILAsByteArray() is not { } il) return [];
+        var list = new List<nuint>();
+        for (int i = 0; i < il.Length;)
+        {
+            ushort v = il[i++];
+            if (v == 0xfe && i < il.Length) v = (ushort)(0xfe00 | il[i++]);
+            if (!opCodes.TryGetValue(v, out var op)) break;
+            int size = op.OperandType switch
+            {
+                OperandType.InlineNone => 0,
+                OperandType.ShortInlineBrTarget or OperandType.ShortInlineI or OperandType.ShortInlineVar => 1,
+                OperandType.InlineVar => 2,
+                OperandType.InlineI8 or OperandType.InlineR => 8,
+                OperandType.InlineSwitch when i + 4 <= il.Length => 4 + 4 * BitConverter.ToInt32(il, i),
+                _ => 4,
+            };
+            if (op.OperandType == OperandType.InlineField && i + 4 <= il.Length)
+            {
+                try
+                {
+                    var f = m.Module.ResolveField(BitConverter.ToInt32(il, i), m.DeclaringType?.GetGenericArguments(), m.IsGenericMethod ? m.GetGenericArguments() : null);
+                    if (f?.DeclaringType is { } owner)
+                    {
+                        var h = f.FieldHandle.Value;
+                        lock (gate) Remember(fieldOwners, h, owner);
+                        list.Add((nuint)h);
+                    }
+                }
+                catch (Exception e) when (e is ArgumentException or NotSupportedException or BadImageFormatException)
+                {
+                }
+            }
+            i += size;
+        }
+        return list.ToArray();
+    }
+
     public nuint MethodPointer(nuint method)
     {
         if (MethodOf(method) is not { } m || m.IsAbstract || m.ContainsGenericParameters) return 0;
@@ -444,16 +486,24 @@ sealed unsafe class Reflection : IReflector
         }
     }
 
-    public nuint NewHandle(nuint obj, bool pinned)
+    public nuint NewHandle(nuint obj, bool pinned) => Hold(ObjectAt(obj), pinned);
+
+    public nuint PinHandleTarget(nuint handle) => handle == 0 ? 0 : Hold(GCHandle.FromIntPtr((nint)handle).Target, true);
+
+    // The public API only pins arrays and strings of plain values; the runtime's own pins anything
+    static readonly Func<object?, GCHandleType, nint>? internalAlloc = typeof(GCHandle).GetMethod("InternalAlloc", BindingFlags.NonPublic | BindingFlags.Static, new[] { typeof(object), typeof(GCHandleType) })
+        is { } m && m.ReturnType == typeof(nint) ? m.CreateDelegate<Func<object?, GCHandleType, nint>>() : null;
+
+    static nuint Hold(object? o, bool pinned)
     {
+        if (o == null) return 0;
         try
         {
-            return (nuint)GCHandle.ToIntPtr(GCHandle.Alloc(ObjectAt(obj), pinned ? GCHandleType.Pinned : GCHandleType.Normal));
+            return (nuint)GCHandle.ToIntPtr(GCHandle.Alloc(o, pinned ? GCHandleType.Pinned : GCHandleType.Normal));
         }
         catch (ArgumentException)
         {
-            // Only arrays and strings of plain values can be pinned
-            return 0;
+            return internalAlloc is { } alloc ? (nuint)alloc(o, GCHandleType.Pinned) : 0;
         }
     }
 

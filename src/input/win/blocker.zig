@@ -4,6 +4,7 @@ const Win32 = @This();
 
 const std = @import("std");
 const tuft_arch = @import("tuft_arch");
+const SpinLock = tuft_arch.atomic.SpinLock;
 
 const tuft_event = @import("tuft_event");
 const tuft_window = @import("tuft_window");
@@ -506,7 +507,6 @@ fn unpack(value: u64) win.POINT {
     return .{ .x = @bitCast(@as(u32, @truncate(value >> 32))), .y = @bitCast(@as(u32, @truncate(value))) };
 }
 
-pub const SpinLock = tuft_arch.atomic.SpinLock;
 
 const tests = struct {
     const testing = std.testing;

@@ -127,14 +127,13 @@ fn unavailable() callconv(.naked) noreturn {
 }
 /// Holds the main thread at the EXE's entry point so a mod can finish loading first.
 pub const EntryGate = struct {
-    var event: ?win.HANDLE = null;
+    var opened: sys.sync.Signal = .{};
     var timeout_ms: u32 = 0;
     var timed_out: std.atomic.Value(bool) = .init(false);
 
     /// `error.NoEntryPoint` if the EXE has none.
     pub fn hold(wait_ms: u32) !void {
         const entry = (try sys.module.entryPoint(sys.module.mainBase())) orelse return error.NoEntryPoint;
-        event = win.CreateEventW(null, .TRUE, .FALSE, null) orelse return error.CreateEventFailed;
         timeout_ms = wait_ms;
         try hook.init(std.heap.page_allocator);
         // Mid hook keeps every register whatever the calling convention
@@ -144,7 +143,7 @@ pub const EntryGate = struct {
 
     /// Any thread can call it.
     pub fn open() void {
-        if (event) |e| _ = win.SetEvent(e);
+        opened.set();
     }
 
     /// True if `hold`'s wait ran out.
@@ -153,8 +152,7 @@ pub const EntryGate = struct {
     }
 
     fn wait() void {
-        const e = event orelse return;
-        if (win.WaitForSingleObject(e, timeout_ms) == win.WAIT_TIMEOUT) timed_out.store(true, .release);
+        if (!opened.wait(timeout_ms)) timed_out.store(true, .release);
     }
 };
 

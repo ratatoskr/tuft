@@ -179,6 +179,11 @@ pub extern "kernel32" fn AcquireSRWLockShared(SRWLock: *SRWLOCK) callconv(.winap
 pub extern "kernel32" fn ReleaseSRWLockShared(SRWLock: *SRWLOCK) callconv(.winapi) void;
 /// Nonzero if it got it.
 pub extern "kernel32" fn TryAcquireSRWLockShared(SRWLock: *SRWLOCK) callconv(.winapi) u8;
+/// Nonzero if it got it.
+pub extern "kernel32" fn TryAcquireSRWLockExclusive(SRWLock: *SRWLOCK) callconv(.winapi) u8;
+/// Sleeps while `*address` matches `*compare`. Timeout in 100ns units, negative for relative.
+pub extern "ntdll" fn RtlWaitOnAddress(address: *const anyopaque, compare: *const anyopaque, size: usize, timeout: ?*const i64) callconv(.winapi) zwin.NTSTATUS;
+pub extern "ntdll" fn RtlWakeAddressSingle(address: *const anyopaque) callconv(.winapi) void;
 pub const SRWLOCK = extern struct {
     Ptr: ?*anyopaque = null,
 };

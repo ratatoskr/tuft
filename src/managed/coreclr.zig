@@ -88,7 +88,7 @@ pub const CoreClr = struct {
         handles: std.ArrayList(usize) = .empty,
 
         const Key = struct { what: What, handle: usize };
-        const What = enum(u8) { assembly, type, namespace, full_name, field, method, types, fields, methods, params };
+        const What = enum(u8) { assembly, type, namespace, full_name, field, method, types, fields, methods, params, il_fields };
 
         /// Under `lock`. Drops stale lookups but leaves names and lists callers may still hold.
         fn catchUp(c: *Cache) void {
@@ -210,6 +210,11 @@ pub const CoreClr = struct {
 
     pub fn classParent(self: *const CoreClr, c: *Class) ?*Class {
         return of(Class, self.reflector.typeParent(id(c)));
+    }
+
+    /// The fields `m`'s IL reads or writes, in order.
+    pub fn ilFields(self: *const CoreClr, m: *Method) []const usize {
+        return self.list(.il_fields, id(m), schema.Reflector.ilFields);
     }
 
     pub fn classOuter(self: *const CoreClr, c: *Class) ?*Class {
@@ -431,9 +436,16 @@ pub const CoreClr = struct {
         return of(Object, result);
     }
 
-    /// 0 if it couldn't, like pinning something that isn't an array or string of plain values.
+    /// 0 if it couldn't.
     pub fn newHandle(self: *const CoreClr, o: *Object, pinned: bool) u32 {
-        const gc = self.reflector.newHandle(id(o), pinned);
+        return self.slotFor(self.reflector.newHandle(id(o), pinned));
+    }
+
+    pub fn pinGameHandle(self: *const CoreClr, gc: usize) u32 {
+        return self.slotFor(self.reflector.pinHandleTarget(gc));
+    }
+
+    fn slotFor(self: *const CoreClr, gc: usize) u32 {
         if (gc == 0) return 0;
         const c = self.cache;
         c.lock.lock();
@@ -472,6 +484,14 @@ pub const CoreClr = struct {
         c.lock.lock();
         defer c.lock.unlock();
         c.handles.items[handle - 1] = 0;
+    }
+
+    pub fn gameHandleTarget(self: *const CoreClr, gc: usize) ?*Object {
+        return of(Object, self.reflector.handleTarget(gc));
+    }
+
+    pub fn freeGameHandle(self: *const CoreClr, gc: usize) void {
+        self.reflector.freeHandle(gc);
     }
 
     pub fn typeObject(self: *const CoreClr, t: *Type) ?*Object {

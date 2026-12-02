@@ -84,7 +84,13 @@ pub const SpinLock = struct {
     locked: std.atomic.Value(bool) = .init(false),
 
     pub fn lock(self: *SpinLock) void {
-        while (self.locked.cmpxchgWeak(false, true, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
+        // Spins on a read, so waiters don't fight over the cache line
+        while (!self.tryLock()) while (self.locked.load(.monotonic)) std.atomic.spinLoopHint();
+    }
+
+    /// Never waits.
+    pub fn tryLock(self: *SpinLock) bool {
+        return self.locked.cmpxchgStrong(false, true, .acquire, .monotonic) == null;
     }
 
     pub fn unlock(self: *SpinLock) void {

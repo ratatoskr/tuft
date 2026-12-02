@@ -59,15 +59,22 @@ pub const tls = struct {
     pub const locate = native.tls.locate;
 };
 
+/// Locks and waits, all `.{}` with nothing to free, and none reentrant.
 pub const sync = struct {
-    /// No allocation, no setup beyond `.{}`.
-    pub const RwLock = native.sync.RwLock;
-    /// Hands itself to the longest waiter, which can be a thread or something of your own.
+    /// Spins without OS waits, so it's fine in hooks. For very short sections.
+    pub const SpinLock = @import("tuft_arch").atomic.SpinLock;
+    /// FIFO, handed to the longest waiter. Threads block; others bring a `Waiter`.
     pub const Mutex = @import("mutex.zig");
+    /// Many readers or one writer. Threads only.
+    pub const RwLock = native.sync.RwLock;
     /// Wakes one waiter per `set`, like a thread waiting for rare work.
     pub const Signal = native.sync.Signal;
-    pub const SharedList = @import("shared_list.zig").SharedList;
+    /// Runs something once, however many threads ask.
+    pub const Once = @import("once.zig");
 };
+
+/// A list behind a lock that tools copy out of, like what's hooked.
+pub const SharedList = @import("SharedList.zig").SharedList;
 
 pub const fiber = struct {
     /// A stack you switch into and out of, maybe on different threads.
@@ -103,6 +110,7 @@ pub const terminal = struct {
 test {
     std.testing.refAllDecls(@This());
     _ = native;
-    _ = @import("shared_list.zig");
+    _ = @import("SharedList.zig");
     _ = @import("mutex.zig");
+    _ = @import("once.zig");
 }

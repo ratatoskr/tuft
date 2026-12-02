@@ -7,6 +7,7 @@ const std = @import("std");
 
 const hook = @import("tuft_hook");
 const sys = @import("tuft_sys");
+const SpinLock = sys.sync.SpinLock;
 const win = sys.win;
 
 const Win32 = @import("blocker.zig");
@@ -113,7 +114,7 @@ owner: *Win32,
 state_hooks: hook.set.HookSet(GetDeviceStateFn) = .{},
 data_hooks: hook.set.HookSet(GetDeviceDataFn) = .{},
 /// Plus releases waiting for its next read.
-lock: Win32.SpinLock = .{},
+lock: SpinLock = .{},
 held: Held = .{},
 pending: Held = .{},
 

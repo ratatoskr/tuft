@@ -358,6 +358,20 @@ pub const Mono = struct {
         if (gc != 0) v2.free(gc);
     }
 
+    pub fn gameHandleTarget(self: *const Mono, gc: usize) ?*Object {
+        const v2 = self.wideApi() orelse return self.api.gchandle_get_target(@truncate(gc));
+        return v2.get_target(gc);
+    }
+
+    pub fn pinGameHandle(self: *const Mono, gc: usize) u32 {
+        return self.newHandle(self.gameHandleTarget(gc) orelse return 0, true);
+    }
+
+    pub fn freeGameHandle(self: *const Mono, gc: usize) void {
+        const v2 = self.wideApi() orelse return self.api.gchandle_free(@truncate(gc));
+        v2.free(gc);
+    }
+
     const WideApi = struct {
         new: *const fn (*Object, Bool) callconv(.c) usize,
         get_target: *const fn (usize) callconv(.c) ?*Object,

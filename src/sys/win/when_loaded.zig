@@ -69,46 +69,39 @@ const Hub = struct {
     /// It frees itself with this.
     allocator: ?std.mem.Allocator = null,
 
-    fn acquire(self: *Hub) void {
-        self.lock.lock();
-    }
-
-    fn release(self: *Hub) void {
-        self.lock.unlock();
-    }
 
     fn add(self: *Hub, allocator: std.mem.Allocator, w: *WhenLoaded) !void {
         // Outside the lock since it spawns a thread. If two race, one wins
         if (self.watchNeeded()) {
             const watch = try LoadWatch.create(allocator, .{ .ctx = self, .loaded = loaded, .ready = ready });
-            self.acquire();
+            self.lock.lock();
             if (self.watch == null) {
                 self.watch = watch;
                 self.allocator = allocator;
                 w.next = self.head;
                 self.head = w;
-                self.release();
+                self.lock.unlock();
                 return;
             }
-            self.release();
+            self.lock.unlock();
             watch.destroy();
         }
-        self.acquire();
-        defer self.release();
+        self.lock.lock();
+        defer self.lock.unlock();
         w.next = self.head;
         self.head = w;
     }
 
     fn watchNeeded(self: *Hub) bool {
-        self.acquire();
-        defer self.release();
+        self.lock.lock();
+        defer self.lock.unlock();
         return self.watch == null;
     }
 
     fn remove(self: *Hub, w: *WhenLoaded) void {
         const last_watch = blk: {
-            self.acquire();
-            defer self.release();
+            self.lock.lock();
+            defer self.lock.unlock();
             var link = &self.head;
             while (link.*) |node| : (link = &node.next) {
                 if (node == w) {
@@ -128,8 +121,8 @@ const Hub = struct {
     /// Inside the loader. True if anyone's waiting for this DLL.
     fn loaded(ctx: ?*anyopaque, m: *const LoadWatch.Module) bool {
         const self: *Hub = @ptrCast(@alignCast(ctx.?));
-        self.acquire();
-        defer self.release();
+        self.lock.lock();
+        defer self.lock.unlock();
         var node = self.head;
         while (node) |w| : (node = w.next) {
             if (!w.fired() and w.nameIs(m)) return true;
@@ -145,8 +138,8 @@ const Hub = struct {
             var claimed: [16]*WhenLoaded = undefined;
             var n: usize = 0;
             {
-                self.acquire();
-                defer self.release();
+                self.lock.lock();
+                defer self.lock.unlock();
                 var node = self.head;
                 while (node) |w| : (node = w.next) {
                     if (n == claimed.len) break;

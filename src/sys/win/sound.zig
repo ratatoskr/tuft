@@ -20,7 +20,7 @@ const Request = union(enum) {
 
 pub const Player = struct {
     allocator: std.mem.Allocator,
-    wake: sync.Signal,
+    wake: sync.Signal = .{},
     lock: sync.RwLock = .{},
     /// Under `lock`. Only the newest matters, since a new sound stops the last anyway.
     pending: ?Request = null,
@@ -32,8 +32,7 @@ pub const Player = struct {
     pub fn create(allocator: std.mem.Allocator) !*Player {
         const self = try allocator.create(Player);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .wake = try sync.Signal.init() };
-        errdefer self.wake.deinit();
+        self.* = .{ .allocator = allocator };
         self.thread = try thread.spawn(*Player, run, self);
         return self;
     }
@@ -44,7 +43,6 @@ pub const Player = struct {
         self.wake.set();
         thread.join(self.thread);
         self.dropPending();
-        self.wake.deinit();
         self.allocator.destroy(self);
     }
 
