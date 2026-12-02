@@ -64,6 +64,7 @@ pub const Api = struct {
     method_get_class: *const fn (*Method) callconv(.c) ?*Class,
     method_get_flags: *const fn (*Method, ?*u32) callconv(.c) u32,
     object_get_class: *const fn (*Object) callconv(.c) ?*Class,
+    object_get_virtual_method: ?*const fn (*Object, *Method) callconv(.c) ?*Method,
     object_unbox: *const fn (*Object) callconv(.c) ?*anyopaque,
     string_new: *const fn ([*:0]const u8) callconv(.c) ?*String,
     object_new: *const fn (*Class) callconv(.c) ?*Object,
@@ -255,6 +256,12 @@ pub const Il2Cpp = struct {
 
     pub fn methodClass(self: *const Il2Cpp, m: *Method) ?*Class {
         return self.api.method_get_class(m);
+    }
+
+    /// The override `o`'s class runs for `m`.
+    pub fn virtualMethod(self: *const Il2Cpp, o: *Object, m: *Method) ?*Method {
+        const get = self.api.object_get_virtual_method orelse return null;
+        return get(o, m);
     }
 
     pub fn methodFlags(self: *const Il2Cpp, m: *Method) u32 {

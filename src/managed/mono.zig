@@ -71,6 +71,7 @@ pub const Api = struct {
     signature_get_return_type: *const fn (*Signature) callconv(.c) ?*Type,
     compile_method: *const fn (*Method) callconv(.c) ?*anyopaque,
     object_get_class: *const fn (*Object) callconv(.c) ?*Class,
+    object_get_virtual_method: ?*const fn (*Object, *Method) callconv(.c) ?*Method,
     object_unbox: *const fn (*Object) callconv(.c) ?*anyopaque,
     string_new: *const fn (*Domain, [*:0]const u8) callconv(.c) ?*String,
     object_new: *const fn (*Domain, *Class) callconv(.c) ?*Object,
@@ -290,6 +291,12 @@ pub const Mono = struct {
 
     pub fn methodClass(self: *const Mono, m: *Method) ?*Class {
         return self.api.method_get_class(m);
+    }
+
+    /// The override `o`'s class runs for `m`.
+    pub fn virtualMethod(self: *const Mono, o: *Object, m: *Method) ?*Method {
+        const get = self.api.object_get_virtual_method orelse return null;
+        return get(o, m);
     }
 
     pub fn methodFlags(self: *const Mono, m: *Method) u32 {

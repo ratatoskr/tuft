@@ -363,6 +363,11 @@ pub const CoreClr = struct {
         return of(Class, self.reflector.methodOwner(id(m)));
     }
 
+    /// Reflection dispatches by itself.
+    pub fn virtualMethod(_: *const CoreClr, _: *Object, m: *Method) ?*Method {
+        return m;
+    }
+
     pub fn methodFlags(self: *const CoreClr, m: *Method) u32 {
         return self.reflector.methodFlags(id(m));
     }

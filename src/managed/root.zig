@@ -361,6 +361,13 @@ pub const Runtime = union(Kind) {
     }
 
     /// ECMA-335 MethodAttributes.
+    /// The override `o`'s class runs for `m`. Mono and IL2CPP's `invoke` run `m` as it is.
+    pub fn virtualMethod(self: *const Runtime, o: *Object, m: *Method) ?*Method {
+        return switch (self.*) {
+            inline else => |*r| r.virtualMethod(o, m),
+        };
+    }
+
     pub fn methodFlags(self: *const Runtime, m: *Method) u32 {
         return switch (self.*) {
             inline else => |*r| r.methodFlags(m),
