@@ -7,7 +7,7 @@ const sys = @import("tuft_sys");
 const window = @import("tuft_window");
 
 const gfx = @import("root.zig");
-const com = @import("com.zig");
+const com = @import("tuft_sys").com;
 const dxgi = @import("dxgi.zig");
 
 const HRESULT = com.HRESULT;

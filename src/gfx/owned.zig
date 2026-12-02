@@ -4,7 +4,7 @@ const std = @import("std");
 
 const tuft_window = @import("tuft_window");
 
-const com = @import("com.zig");
+const com = @import("tuft_sys").com;
 const d3d9 = @import("d3d9.zig");
 const d3d10 = @import("d3d10.zig");
 const d3d11 = @import("d3d11.zig");

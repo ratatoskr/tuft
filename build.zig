@@ -178,6 +178,10 @@ pub fn build(b: *std.Build) void {
         .{ .name = "tuft_sys", .module = sys },
         .{ .name = "tuft_mem", .module = mem },
     });
+    const audio = ctx.addModule("audio", &.{
+        .{ .name = "tuft_sys", .module = sys },
+        .{ .name = "tuft_hook", .module = hook },
+    });
     const proxy = ctx.addModule("proxy", &.{
         .{ .name = "tuft_sys", .module = sys },
         .{ .name = "tuft_hook", .module = hook },
@@ -282,6 +286,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "tuft_inject", .module = inject_mod },
             .{ .name = "tuft_proxy", .module = proxy },
             .{ .name = "tuft_gfx", .module = gfx },
+            .{ .name = "tuft_audio", .module = audio },
             .{ .name = "tuft_ui", .module = ui_mod },
             .{ .name = "tuft_devtools", .module = devtools },
             .{ .name = "tuft_text", .module = text },
@@ -500,5 +505,5 @@ const module_names = [_][]const u8{
     "tuft",         "tuft_arch",  "tuft_sys",    "tuft_mem",      "tuft_hook",   "tuft_event",
     "tuft_window",  "tuft_input", "tuft_inject", "tuft_proxy",    "tuft_gfx",    "tuft_imgui",
     "tuft_imgui_c", "tuft_asm",   "tuft_ui",     "tuft_devtools", "tuft_schema", "tuft_text",
-    "tuft_image",   "tuft_vfs",   "tuft_math",   "tuft_managed",
+    "tuft_image",   "tuft_vfs",   "tuft_math",   "tuft_managed",  "tuft_audio",
 };

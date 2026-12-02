@@ -6,7 +6,7 @@ const hook = @import("tuft_hook");
 const tuft_window = @import("tuft_window");
 
 const gfx = @import("root.zig");
-const com = @import("com.zig");
+const com = @import("tuft_sys").com;
 const Tracker = @import("tracker.zig").Tracker;
 const hook_set = hook.set;
 const HookSet = hook_set.HookSet;

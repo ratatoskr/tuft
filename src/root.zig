@@ -13,6 +13,7 @@ pub const inject = @import("tuft_inject");
 pub const proxy = @import("tuft_proxy");
 pub const window = @import("tuft_window");
 pub const gfx = @import("tuft_gfx");
+pub const audio = @import("tuft_audio");
 pub const ui = @import("tuft_ui");
 pub const devtools = @import("tuft_devtools");
 pub const text = @import("tuft_text");

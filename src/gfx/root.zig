@@ -2,7 +2,7 @@
 
 const std = @import("std");
 
-pub const com = @import("com.zig");
+pub const com = @import("tuft_sys").com;
 pub const dxgi = @import("dxgi.zig");
 pub const d3d10 = @import("d3d10.zig");
 pub const d3d11 = @import("d3d11.zig");

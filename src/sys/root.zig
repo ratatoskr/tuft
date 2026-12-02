@@ -5,6 +5,8 @@ const builtin = @import("builtin");
 
 /// Win32 bindings. Only what we use.
 pub const win = if (builtin.os.tag == .windows) @import("win/api.zig") else struct {};
+/// COM calls by vtable index.
+pub const com = if (builtin.os.tag == .windows) @import("win/com.zig") else struct {};
 
 const native = switch (builtin.os.tag) {
     .windows => @import("win/root.zig"),
