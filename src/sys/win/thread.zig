@@ -24,7 +24,12 @@ pub fn spawn(comptime Ctx: type, comptime func: fn (Ctx) void, ctx: Ctx) !*anyop
             return 0;
         }
     };
-    return win.CreateThread(null, stack_reserve, Start.run, @ptrCast(ctx), STACK_SIZE_PARAM_IS_A_RESERVATION, null) orelse error.SystemResources;
+    return create(Start.run, @ptrCast(ctx)) orelse error.SystemResources;
+}
+
+/// `CreateThread` with a stack big enough for `std.Io`'s Windows file calls.
+pub fn create(start: *const win.THREAD_START_ROUTINE, param: ?*anyopaque) ?win.HANDLE {
+    return win.CreateThread(null, stack_reserve, start, param, STACK_SIZE_PARAM_IS_A_RESERVATION, null);
 }
 
 /// Reserved per thread; the exe's default can be too small for `std.Io`'s Windows file calls.

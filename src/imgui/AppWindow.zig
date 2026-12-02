@@ -108,7 +108,7 @@ pub fn create(allocator: std.mem.Allocator, options: Options) !*AppWindow {
     self.options.ini_path = null;
 
     // Not std.Thread, its spawn fails on threads with an activation context
-    self.thread = win.CreateThread(null, 0, Start.run, self, 0, null) orelse return error.CreateThreadFailed;
+    self.thread = sys.thread.create(Start.run, self) orelse return error.CreateThreadFailed;
     return self;
 }
 

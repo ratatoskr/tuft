@@ -351,7 +351,7 @@ fn startThread(self: *Win32) !void {
     defer win.CloseHandle(ready);
     var start: Start = .{ .win32 = self, .ready = ready };
     // Not std.Thread, its spawn fails on threads with an activation context
-    const thread = win.CreateThread(null, 0, Start.run, &start, 0, null) orelse return error.CreateThreadFailed;
+    const thread = sys.thread.create(Start.run, &start) orelse return error.CreateThreadFailed;
     waitAnswering(ready);
     if (self.control == null) {
         waitAnswering(thread);

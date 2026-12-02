@@ -170,7 +170,7 @@ pub fn startThread(comptime func: fn () void) error{CreateThreadFailed}!void {
             return 0;
         }
     };
-    const thread = win.CreateThread(null, 0, Thunk.run, null, 0, null) orelse return error.CreateThreadFailed;
+    const thread = sys.thread.create(Thunk.run, null) orelse return error.CreateThreadFailed;
     win.CloseHandle(thread);
 }
 

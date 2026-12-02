@@ -41,6 +41,8 @@ pub const sleepMs = native.sleepMs;
 /// `spawn(*T, func, ctx)`, then `join` it. Works from game threads, unlike `std.Thread.spawn`.
 pub const spawn = native.spawn;
 pub const join = native.join;
+/// A raw thread, with the same stack as `spawn`'s. The exe's default can be too small.
+pub const create = native.create;
 pub const tickMs = native.tickMs;
 /// Sets DR0-3 and DR7. Repeat to cover new threads.
 pub const setDebugRegisters = native.setDebugRegisters;
