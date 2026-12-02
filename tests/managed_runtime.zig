@@ -22,9 +22,21 @@ test "a real runtime" {
     const dll = try std.fs.path.join(a, &.{ options.game, switch (kind) {
         .mono => "MonoBleedingEdge\\EmbedRuntime\\mono-2.0-bdwgc.dll",
         .il2cpp => "GameAssembly.dll",
+        .coreclr => unreachable,
     } });
     defer a.free(dll);
-    const before = try Runtime.fromModule(kind, try sys.module.loadBeside(a, dll), &missing);
+    // The runtime's C library takes stdout as it loads, and Mono prints to it, like that its class
+    // libraries are out of sync outside the game. That's the build runner's channel, so it gets stderr
+    const stdout = k32.GetStdHandle(std_output);
+    _ = k32.SetStdHandle(std_output, k32.GetStdHandle(std_error));
+    const module = sys.module.loadBeside(a, dll);
+    const load_error = k32.GetLastError();
+    _ = k32.SetStdHandle(std_output, stdout);
+    const loaded = module catch |err| {
+        std.debug.print("couldn't load {s}: Windows error {d}\n", .{ dll, load_error });
+        return err;
+    };
+    const before = try Runtime.fromModule(kind, loaded, &missing);
     try testing.expect(!before.started());
 
     const started = managed.standalone.start(a, testing.io, kind, options.game, &missing) catch |err| {
@@ -42,6 +54,18 @@ test "a real runtime" {
     try testing.expectEqualStrings("String", rt.className(string));
     try testing.expectEqualStrings("System", rt.classNamespace(string));
     try testing.expect(!rt.isValueType(string));
+
+    // Held through a handle and found again, then let go. Unity's newer Monos have pointer handles
+    {
+        const held = rt.newString("held") orelse return error.NoString;
+        var handles: [64]u32 = undefined;
+        for (&handles) |*hd| hd.* = rt.newHandle(@ptrCast(held), false);
+        for (handles) |hd| {
+            try testing.expect(hd != 0);
+            try testing.expectEqual(@intFromPtr(held), @intFromPtr(rt.handleTarget(hd).?));
+        }
+        for (handles) |hd| rt.freeHandle(hd);
+    }
 
     const empty = rt.findField(string, "Empty") orelse return error.NoEmpty;
     try testing.expect(rt.isStatic(empty));
@@ -79,6 +103,7 @@ test "a real runtime" {
     const register = try fnOf(started.base, switch (kind) {
         .mono => "mono_add_internal_call",
         .il2cpp => "il2cpp_add_internal_call",
+        .coreclr => unreachable,
     }, fn ([*:0]const u8, *const anyopaque) callconv(.c) void);
     register("UnityEngine.Transform::get_position_Injected", &FakeEngine.getPosition);
     const get_position: *const fn (?*anyopaque, *[3]f32) callconv(.c) void = @ptrFromInt((try rt.icall(a, "UnityEngine.Transform", "get_position_Injected")) orelse return error.NoIcall);
@@ -177,8 +202,9 @@ test "a real runtime" {
             }
         }
     };
-    var done: std.atomic.Value(bool) = .init(false);
-    const watchdog = try std.Thread.spawn(.{}, Watchdog.run, .{&done});
+    // Not on the stack: the watchdog's still reading it after the test's returned
+    const done = &shut_down;
+    const watchdog = try std.Thread.spawn(.{}, Watchdog.run, .{done});
     watchdog.detach();
     switch (kind) {
         .il2cpp => (try fnOf(started.base, "il2cpp_shutdown", fn () callconv(.c) void))(),
@@ -186,10 +212,22 @@ test "a real runtime" {
             const get = try fnOf(started.base, "mono_get_root_domain", fn () callconv(.c) ?*managed.Domain);
             (try fnOf(started.base, "mono_jit_cleanup", fn (?*managed.Domain) callconv(.c) void))(get());
         },
+        .coreclr => unreachable,
     }
-    done.store(true, .release);
+    shut_down.store(true, .release);
     std.debug.print("shut down: true\n", .{});
 }
+
+const k32 = struct {
+    extern "kernel32" fn GetStdHandle(which: u32) callconv(.winapi) ?*anyopaque;
+    extern "kernel32" fn SetStdHandle(which: u32, handle: ?*anyopaque) callconv(.winapi) i32;
+    extern "kernel32" fn GetLastError() callconv(.winapi) u32;
+};
+const std_output: u32 = @bitCast(@as(i32, -11));
+const std_error: u32 = @bitCast(@as(i32, -12));
+
+/// Set once shutdown returns, for the watchdog, which outlives the test.
+var shut_down: std.atomic.Value(bool) = .init(false);
 
 fn findConcat(rt: Runtime, string: *managed.Class) ?*managed.Method {
     var ms = rt.methods(string);

@@ -6,6 +6,7 @@ const std = @import("std");
 const hook = @import("tuft_hook");
 const TypedHook = hook.TypedHook;
 const RwLock = @import("tuft_sys").sync.RwLock;
+const SpinLock = @import("tuft_arch").atomic.SpinLock;
 
 const Vfs = @import("../root.zig");
 const File = Vfs.File;
@@ -57,6 +58,39 @@ fn enter() bool {
     if (inside or !Vfs.active()) return false;
     inside = true;
     return true;
+}
+
+/// A hook's paths, off the stack, since hooks run on whatever thread does the I/O and game threads'
+/// stacks can be tiny. Borrowed for the call and given back for the next.
+const Scratch = struct {
+    path: [names.max]u8,
+    redirect: [names.max]u8,
+    key: [names.max]u8,
+    wide: [names.max]u16,
+    next: ?*Scratch = null,
+};
+
+var scratch_lock: SpinLock = .{};
+var spare_scratch: ?*Scratch = null;
+
+/// Null if there's no memory for one.
+fn takeScratch() ?*Scratch {
+    {
+        scratch_lock.lock();
+        defer scratch_lock.unlock();
+        if (spare_scratch) |s| {
+            spare_scratch = s.next;
+            return s;
+        }
+    }
+    return std.heap.page_allocator.create(Scratch) catch null;
+}
+
+fn giveScratch(s: *Scratch) void {
+    scratch_lock.lock();
+    defer scratch_lock.unlock();
+    s.next = spare_scratch;
+    spare_scratch = s;
 }
 
 fn leave() void {
@@ -200,11 +234,11 @@ fn onOpen(vfs: *Vfs, h: *TypedHook(nt.NtOpenFileFn), out: *nt.HANDLE, access: u3
 }
 
 fn openFile(vfs: *Vfs, args: *const OpenArgs) nt.NTSTATUS {
-    var path_buf: [names.max]u8 = undefined;
+    const scratch = takeScratch() orelse return args.real(args.oa);
+    defer giveScratch(scratch);
     const by_id = args.options & nt.FILE_OPEN_BY_FILE_ID != 0;
-    const path = names.resolve(vfs, args.oa, by_id, &path_buf) orelse return args.real(args.oa);
+    const path = names.resolve(vfs, args.oa, by_id, &scratch.path) orelse return args.real(args.oa);
 
-    var redirect_buf: [names.max]u8 = undefined;
     var req: Vfs.OpenRequest = .{
         .path = path,
         .requested = path,
@@ -213,7 +247,7 @@ fn openFile(vfs: *Vfs, args: *const OpenArgs) nt.NTSTATUS {
         .directory = directoryOf(args.options),
         .thread = threadId(),
         .loader = holdsLoaderLock(),
-        .redirect_buf = &redirect_buf,
+        .redirect_buf = &scratch.redirect,
     };
     vfs.open.fire(.{&req});
     if (req.denied) |d| {
@@ -226,15 +260,13 @@ fn openFile(vfs: *Vfs, args: *const OpenArgs) nt.NTSTATUS {
     const redirected = req.path.ptr != path.ptr;
     const requested: ?[]const u8 = if (redirected) path else null;
 
-    var key_buf: [names.max]u8 = undefined;
-    const key = paths.key(&key_buf, req.path);
+    const key = paths.key(&scratch.key, req.path);
     const kind = vfs.store.exists(key);
     // Virtual files win. Folders are real if they're really there
     if (kind == .file) return openVirtual(vfs, args, &req, requested, key);
 
     const status = if (redirected) redirect: {
-        var wide: [names.max]u16 = undefined;
-        const name = names.toNt(req.path, &wide) orelse break :redirect nt.STATUS_OBJECT_PATH_NOT_FOUND;
+        const name = names.toNt(req.path, &scratch.wide) orelse break :redirect nt.STATUS_OBJECT_PATH_NOT_FOUND;
         var us = nt.UNICODE_STRING.from(name);
         var oa = args.oa.*;
         oa.RootDirectory = null;
@@ -343,14 +375,14 @@ fn checkPath(vfs: *Vfs, oa: *nt.OBJECT_ATTRIBUTES, path_buf: *[names.max]u8, red
 fn onAttributes(vfs: *Vfs, h: *TypedHook(nt.NtQueryAttributesFileFn), oa: *nt.OBJECT_ATTRIBUTES, out: *nt.FILE_BASIC_INFORMATION) callconv(.winapi) nt.NTSTATUS {
     if (!enter()) return h.original()(oa, out);
     defer leave();
-    var path_buf: [names.max]u8 = undefined;
-    var redirect_buf: [names.max]u8 = undefined;
-    const path = switch (checkPath(vfs, oa, &path_buf, &redirect_buf)) {
+    const scratch = takeScratch() orelse return h.original()(oa, out);
+    defer giveScratch(scratch);
+    const path = switch (checkPath(vfs, oa, &scratch.path, &scratch.redirect)) {
         .untracked => return h.original()(oa, out),
         .denied => |s| return s,
         .path => |p| p,
     };
-    if (virtualNode(vfs, path, oa, h.original(), out)) |node| {
+    if (virtualNode(vfs, path, &scratch.key, oa, h.original(), out)) |node| {
         defer vfs.store.release(node);
         out.* = virtual.basicInfo(node);
         return .SUCCESS;
@@ -361,14 +393,14 @@ fn onAttributes(vfs: *Vfs, h: *TypedHook(nt.NtQueryAttributesFileFn), oa: *nt.OB
 fn onFullAttributes(vfs: *Vfs, h: *TypedHook(nt.NtQueryFullAttributesFileFn), oa: *nt.OBJECT_ATTRIBUTES, out: *nt.FILE_NETWORK_OPEN_INFORMATION) callconv(.winapi) nt.NTSTATUS {
     if (!enter()) return h.original()(oa, out);
     defer leave();
-    var path_buf: [names.max]u8 = undefined;
-    var redirect_buf: [names.max]u8 = undefined;
-    const path = switch (checkPath(vfs, oa, &path_buf, &redirect_buf)) {
+    const scratch = takeScratch() orelse return h.original()(oa, out);
+    defer giveScratch(scratch);
+    const path = switch (checkPath(vfs, oa, &scratch.path, &scratch.redirect)) {
         .untracked => return h.original()(oa, out),
         .denied => |s| return s,
         .path => |p| p,
     };
-    if (virtualNode(vfs, path, oa, h.original(), out)) |node| {
+    if (virtualNode(vfs, path, &scratch.key, oa, h.original(), out)) |node| {
         defer vfs.store.release(node);
         out.* = virtual.networkInfo(node);
         return .SUCCESS;
@@ -377,9 +409,8 @@ fn onFullAttributes(vfs: *Vfs, h: *TypedHook(nt.NtQueryFullAttributesFileFn), oa
 }
 
 /// The virtual node to answer with. Folders only if the real one isn't there.
-fn virtualNode(vfs: *Vfs, path: []const u8, oa: *nt.OBJECT_ATTRIBUTES, original: anytype, out: anytype) ?*Vfs.Store.Node {
-    var key_buf: [names.max]u8 = undefined;
-    const node = vfs.store.lookup(paths.key(&key_buf, path)) orelse return null;
+fn virtualNode(vfs: *Vfs, path: []const u8, key_buf: *[names.max]u8, oa: *nt.OBJECT_ATTRIBUTES, original: anytype, out: anytype) ?*Vfs.Store.Node {
+    const node = vfs.store.lookup(paths.key(key_buf, path)) orelse return null;
     if (node.kind == .file) return node;
     if (notFound(queryReal(path, oa, original, out))) return node;
     vfs.store.release(node);

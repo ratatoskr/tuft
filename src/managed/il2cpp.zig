@@ -4,6 +4,7 @@
 const std = @import("std");
 const h = @import("handles.zig");
 const exports = @import("exports.zig");
+const gc_handles = @import("gc_handles.zig");
 
 const Domain = h.Domain;
 const Assembly = h.Assembly;
@@ -69,9 +70,10 @@ pub const Api = struct {
     string_chars: *const fn (*String) callconv(.c) ?[*]const u16,
     string_length: *const fn (*String) callconv(.c) i32,
     runtime_invoke: *const fn (*Method, ?*anyopaque, ?[*]const ?*anyopaque, ?*?*Object) callconv(.c) ?*Object,
-    gchandle_new: *const fn (*Object, bool) callconv(.c) u32,
-    gchandle_get_target: *const fn (u32) callconv(.c) ?*Object,
-    gchandle_free: *const fn (u32) callconv(.c) void,
+    /// Pointers from Unity 6, `u32`s before. Older ones only read the low half of what they're given back
+    gchandle_new: *const fn (*Object, bool) callconv(.c) usize,
+    gchandle_get_target: *const fn (usize) callconv(.c) ?*Object,
+    gchandle_free: *const fn (usize) callconv(.c) void,
     resolve_icall: *const fn ([*:0]const u8) callconv(.c) ?*anyopaque,
     type_get_object: *const fn (*Type) callconv(.c) ?*Object,
     array_new: *const fn (*Class, usize) callconv(.c) ?*Object,
@@ -291,16 +293,24 @@ pub const Il2Cpp = struct {
         return self.api.runtime_invoke(m, this, args, exception);
     }
 
+    /// A slot in `gc_handles`, kept as the runtime gave it, so callers still get a `u32`. 0 if it couldn't.
     pub fn newHandle(self: *const Il2Cpp, o: *Object, pinned: bool) u32 {
-        return self.api.gchandle_new(o, pinned);
+        const gc = self.api.gchandle_new(o, pinned);
+        if (gc == 0) return 0;
+        return gc_handles.put(gc) orelse {
+            self.api.gchandle_free(gc);
+            return 0;
+        };
     }
 
     pub fn handleTarget(self: *const Il2Cpp, handle: u32) ?*Object {
-        return self.api.gchandle_get_target(handle);
+        const gc = gc_handles.get(handle);
+        return if (gc == 0) null else self.api.gchandle_get_target(gc);
     }
 
     pub fn freeHandle(self: *const Il2Cpp, handle: u32) void {
-        self.api.gchandle_free(handle);
+        const gc = gc_handles.take(handle);
+        if (gc != 0) self.api.gchandle_free(gc);
     }
 
     pub fn methodImplFlags(self: *const Il2Cpp, m: *Method) u32 {

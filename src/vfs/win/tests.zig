@@ -396,3 +396,52 @@ test "bypassed threads see the real disk" {
     defer Vfs.endBypass();
     try testing.expectEqual(0xFFFFFFFF, k32.GetFileAttributesW(wide("C:\\tuft_vfs_zz\\a.txt")));
 }
+
+/// Game and driver threads can have tiny stacks, and the hooks run on whichever thread does the I/O.
+const small_stack = 64 * 1024;
+
+/// A real file and a virtual one, opened, read and closed through the hooks with listeners in.
+fn onSmallStack(vfs: *Vfs, path: []const u8, ok: *bool) void {
+    const w = wideAlloc(path) catch return;
+    defer testing.allocator.free(w);
+    const h = k32.CreateFileW(w, GENERIC_READ | GENERIC_WRITE, SHARE_ALL, null, CREATE_ALWAYS, 0, null);
+    if (h == INVALID) return;
+    var wrote: u32 = 0;
+    _ = k32.WriteFile(h, "small", 5, &wrote, null);
+    _ = k32.SetFilePointerEx(h, 0, null, 0);
+    var buf: [16]u8 = undefined;
+    const got = readAll(h, &buf) catch return;
+    _ = k32.CloseHandle(h);
+    if (!std.mem.eql(u8, got, "small")) return;
+
+    const v = k32.CreateFileW(wide("C:\\tuft_vfs_zz\\small\\a.txt"), GENERIC_READ, 1, null, OPEN_EXISTING, 0, null);
+    if (v == INVALID) return;
+    defer _ = k32.CloseHandle(v);
+    const virtual = readAll(v, &buf) catch return;
+    ok.* = std.mem.eql(u8, virtual, "virtual") and vfs.exists("C:/tuft_vfs_zz/small/a.txt") != null;
+}
+
+test "works on a thread with a small stack" {
+    const vfs = try setup();
+    defer teardown(vfs);
+    try vfs.put("C:/tuft_vfs_zz/small/a.txt", "virtual");
+    var path_buf: [600]u8 = undefined;
+    const path = try tempPath(&path_buf, "tuft_vfs_small.txt");
+    const w = try wideAlloc(path);
+    defer testing.allocator.free(w);
+    // After the counts, since deleting opens it too
+    defer _ = k32.DeleteFileW(w);
+
+    var log: Log = .{ .under = path };
+    const s1 = try vfs.opened.subscribeUnscoped(&log, Log.onOpened);
+    defer s1.unsubscribe();
+    const s2 = try vfs.read.subscribeUnscoped(&log, Log.onRead);
+    defer s2.unsubscribe();
+
+    var ok = false;
+    const t = try std.Thread.spawn(.{ .stack_size = small_stack }, onSmallStack, .{ vfs, path, &ok });
+    t.join();
+    try testing.expect(ok);
+    try testing.expectEqual(1, log.opened);
+    try testing.expectEqual(1, log.reads);
+}

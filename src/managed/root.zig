@@ -592,6 +592,7 @@ fn withoutDll(name: []const u8) []const u8 {
 
 test {
     _ = exports;
+    _ = @import("gc_handles.zig");
 }
 
 const testing = std.testing;

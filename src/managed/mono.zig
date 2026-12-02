@@ -4,6 +4,7 @@
 const std = @import("std");
 const h = @import("handles.zig");
 const exports = @import("exports.zig");
+const gc_handles = @import("gc_handles.zig");
 
 const Domain = h.Domain;
 const Assembly = h.Assembly;
@@ -79,6 +80,10 @@ pub const Api = struct {
     gchandle_new: *const fn (*Object, Bool) callconv(.c) u32,
     gchandle_get_target: *const fn (u32) callconv(.c) ?*Object,
     gchandle_free: *const fn (u32) callconv(.c) void,
+    /// Unity's Mono from 2021 has GC handles that are pointers, which the `u32` ones above cut short
+    gchandle_new_v2: ?*const fn (*Object, Bool) callconv(.c) usize,
+    gchandle_get_target_v2: ?*const fn (usize) callconv(.c) ?*Object,
+    gchandle_free_v2: ?*const fn (usize) callconv(.c) void,
     lookup_internal_call: *const fn (*Method) callconv(.c) ?*anyopaque,
     type_get_object: *const fn (*Domain, *Type) callconv(.c) ?*Object,
     array_new: *const fn (*Domain, *Class, usize) callconv(.c) ?*Object,
@@ -323,16 +328,42 @@ pub const Mono = struct {
         return self.api.runtime_invoke(m, this, args, exception);
     }
 
+    /// With pointer handles, a slot in `gc_handles`, so callers still get a `u32`. 0 if it couldn't.
     pub fn newHandle(self: *const Mono, o: *Object, pinned: bool) u32 {
-        return self.api.gchandle_new(o, @intFromBool(pinned));
+        const v2 = self.wideApi() orelse return self.api.gchandle_new(o, @intFromBool(pinned));
+        const gc = v2.new(o, @intFromBool(pinned));
+        if (gc == 0) return 0;
+        return gc_handles.put(gc) orelse {
+            v2.free(gc);
+            return 0;
+        };
     }
 
     pub fn handleTarget(self: *const Mono, handle: u32) ?*Object {
-        return self.api.gchandle_get_target(handle);
+        const v2 = self.wideApi() orelse return self.api.gchandle_get_target(handle);
+        const gc = gc_handles.get(handle);
+        return if (gc == 0) null else v2.get_target(gc);
     }
 
     pub fn freeHandle(self: *const Mono, handle: u32) void {
-        self.api.gchandle_free(handle);
+        const v2 = self.wideApi() orelse return self.api.gchandle_free(handle);
+        const gc = gc_handles.take(handle);
+        if (gc != 0) v2.free(gc);
+    }
+
+    const WideApi = struct {
+        new: *const fn (*Object, Bool) callconv(.c) usize,
+        get_target: *const fn (usize) callconv(.c) ?*Object,
+        free: *const fn (usize) callconv(.c) void,
+    };
+
+    /// The pointer handle calls, if this Mono has all three.
+    fn wideApi(self: *const Mono) ?WideApi {
+        return .{
+            .new = self.api.gchandle_new_v2 orelse return null,
+            .get_target = self.api.gchandle_get_target_v2 orelse return null,
+            .free = self.api.gchandle_free_v2 orelse return null,
+        };
     }
 
     pub fn methodImplFlags(self: *const Mono, m: *Method) u32 {
