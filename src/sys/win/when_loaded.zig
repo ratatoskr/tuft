@@ -69,7 +69,6 @@ const Hub = struct {
     /// It frees itself with this.
     allocator: ?std.mem.Allocator = null,
 
-
     fn add(self: *Hub, allocator: std.mem.Allocator, w: *WhenLoaded) !void {
         // Outside the lock since it spawns a thread. If two race, one wins
         if (self.watchNeeded()) {

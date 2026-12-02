@@ -57,7 +57,6 @@ pub fn Mailbox(comptime T: type, comptime capacity_: usize) type {
             self.closed = true;
             return dropped;
         }
-
     };
 }
 

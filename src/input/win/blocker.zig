@@ -507,7 +507,6 @@ fn unpack(value: u64) win.POINT {
     return .{ .x = @bitCast(@as(u32, @truncate(value >> 32))), .y = @bitCast(@as(u32, @truncate(value))) };
 }
 
-
 const tests = struct {
     const testing = std.testing;
     const Rig = @import("../testing.zig");
