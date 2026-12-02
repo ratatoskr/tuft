@@ -420,8 +420,10 @@ fn onKey(self: *Keybinds, key: @import("root.zig").Key, down: bool, repeat: bool
         self.lock.lockShared();
         defer self.lock.unlockShared();
         const typing = self.typing.load(.acquire);
+        const chord = self.chordTaken(key, mods, typing);
         for (self.bindings.items) |b| {
             if (!b.matches(key, mods) or (typing and !b.while_typing)) continue;
+            if (chord and b.held) continue;
             self.press(&self.held, key, b.serial);
             consume = consume or b.consume.load(.acquire);
         }
@@ -431,6 +433,15 @@ fn onKey(self: *Keybinds, key: @import("root.zig").Key, down: bool, repeat: bool
     self.blocker.hideKey(key, true);
     self.eat_chars = true;
     return true;
+}
+
+/// A bound chord with modifiers, like Ctrl+Z, which held keys on the same key give way to. Under `lock`.
+fn chordTaken(self: *const Keybinds, key: @import("root.zig").Key, mods: @import("root.zig").Mods, typing: bool) bool {
+    if (!(mods.ctrl or mods.shift or mods.alt or mods.super)) return false;
+    for (self.bindings.items) |b| {
+        if (!b.held and b.matches(key, mods) and (!typing or b.while_typing)) return true;
+    }
+    return false;
 }
 
 /// Poll thread. Typing doesn't stop these, since a controller can't type.
@@ -705,6 +716,31 @@ const tests = struct {
         try testing.expectEqual(1, fast.releases);
         try testing.expectEqual(1, ahead.presses);
         try testing.expectEqual(1, ahead.releases);
+    }
+
+    test "a chord with modifiers wins over a held key on the same key" {
+        var rig: Rig = undefined;
+        try rig.init();
+        defer rig.deinit();
+        rig.present();
+
+        var roll: Recorder = .{};
+        var undo: Recorder = .{};
+        try rig.keybinds.bind(&rig.scope, .{ .id = "test.roll", .name = "Roll", .keys = .{ .key = .z }, .held = true, .consume = false }, &roll, Recorder.onPhase);
+        try rig.keybinds.bind(&rig.scope, .{ .id = "test.undo", .name = "Undo", .keys = .{ .key = .z, .mods = .{ .ctrl = true } }, .consume = false }, &undo, Recorder.onPhase);
+
+        // Modifiers come from the thread's key state, which sent messages don't set
+        try testing.expect(rig.keybinds.chordTaken(.z, .{ .ctrl = true }, false));
+        // Shift+Z has nothing of its own, so it rolls, as does Z
+        try testing.expect(!rig.keybinds.chordTaken(.z, .{ .shift = true }, false));
+        try testing.expect(!rig.keybinds.chordTaken(.z, .{}, false));
+        // While typing, undo's left to the box, so it doesn't stop the roll either
+        try testing.expect(!rig.keybinds.chordTaken(.z, .{ .ctrl = true }, true));
+        _ = rig.send(api.WM_KEYDOWN, 'Z', 1);
+        _ = rig.send(api.WM_KEYUP, 'Z', key_up_flags);
+        rig.present();
+        try testing.expectEqual(1, roll.presses);
+        try testing.expectEqual(0, undo.presses);
     }
 
     test "two keys on one binding press it once, till both let go" {

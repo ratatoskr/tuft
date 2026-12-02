@@ -14,8 +14,8 @@
     },
     .dependencies = .{
         .salamander = .{
-            .url = "git+https://github.com/ratatoskr/salamander.git#301ec17325c35de571378b3800aeaab074cb0588",
-            .hash = "salamander-0.0.1-6ZeDNm1aGQAE5L16xl-P7DstvqAHLMomWgzX7edCevE2",
+            .url = "git+https://github.com/ratatoskr/salamander.git#71e29f63af403bb05b5691542523b6877931f9c8",
+            .hash = "salamander-0.0.1-6ZeDNthfGQBt3TbYzwGL92IBztgOE0OqXi0p1YtSonRX",
         },
         .vulkan_headers = .{
             .url = "git+https://github.com/KhronosGroup/Vulkan-Headers?ref=v1.4.369#d277a0a3cda9c682708c93279f0c72cd6b0ae3f3",
