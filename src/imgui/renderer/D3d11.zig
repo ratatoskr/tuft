@@ -13,6 +13,7 @@ const d3d11 = gfx.d3d11;
 const Frame = gfx.Frame;
 const hdr = @import("hdr.zig");
 const capture = @import("../capture.zig");
+const readback = @import("../readback.zig");
 
 device: *anyopaque,
 /// Dropped before resizes and on detach.
@@ -22,12 +23,15 @@ output: hdr.Output = .{},
 /// Set when our texture for HDR couldn't be made, so it's drawn straight with the HDR shader instead.
 straight_hdr: bool = false,
 copies: [2]Copy = @splat(.{}),
+texture: Copy = .{},
+slot: readback.Slot = .{},
 
-/// A staging texture the GPU copies the back buffer into.
+/// A staging texture the GPU copies a texture's mip into.
 const Copy = struct {
     staging: ?*anyopaque = null,
-    /// Multisampled back buffers get resolved into this first.
+    /// Multisampled textures get resolved into this first.
     resolve: ?*anyopaque = null,
+    /// The staging texture's.
     desc: d3d11.Texture2DDesc = undefined,
     busy: bool = false,
     color_space: gfx.ColorSpace = .srgb,
@@ -38,53 +42,37 @@ const Copy = struct {
         self.* = .{};
     }
 
-    fn take(self: *Copy, native: d3d11.Native, color_space: gfx.ColorSpace) bool {
-        var buffer: ?*anyopaque = null;
-        if (!com.succeeded(native.swap_chain.getBuffer(0, &d3d11.IID_ID3D11Texture2D, &buffer))) return false;
-        defer com.release(buffer.?);
-        const desc = d3d11.textureDesc(buffer.?);
-        if (capture.Format.fromDxgi(desc.format) == .unknown) return false;
-        if (self.staging == null or self.desc.width != desc.width or self.desc.height != desc.height or self.desc.format != desc.format or self.desc.sample_count != desc.sample_count) {
+    /// `mip` of `source`, an `ID3D11Texture2D`.
+    fn take(self: *Copy, native: d3d11.Native, source: *anyopaque, mip: u32) bool {
+        const desc = d3d11.textureDesc(source);
+        if (mip >= desc.mip_levels or (desc.sample_count > 1 and mip != 0)) return false;
+        const width = readback.mipSide(desc.width, mip);
+        const height = readback.mipSide(desc.height, mip);
+        if (self.staging == null or self.desc.width != width or self.desc.height != height or self.desc.format != desc.format or self.desc.sample_count != desc.sample_count) {
             self.release();
-            self.desc = desc;
-            self.staging = native.device.createTexture2D(&.{ .width = desc.width, .height = desc.height, .format = desc.format, .usage = d3d11.USAGE_STAGING, .cpu_access_flags = d3d11.CPU_ACCESS_READ }) orelse return false;
-            if (desc.sample_count > 1) self.resolve = native.device.createTexture2D(&.{ .width = desc.width, .height = desc.height, .format = desc.format }) orelse return false;
+            self.desc = .{ .width = width, .height = height, .format = desc.format, .sample_count = desc.sample_count };
+            self.staging = native.device.createTexture2D(&.{ .width = width, .height = height, .format = desc.format, .usage = d3d11.USAGE_STAGING, .cpu_access_flags = d3d11.CPU_ACCESS_READ }) orelse return false;
+            if (desc.sample_count > 1) self.resolve = native.device.createTexture2D(&.{ .width = width, .height = height, .format = desc.format }) orelse return false;
         }
         if (self.resolve) |r| {
-            native.context.resolveSubresource(r, buffer.?, desc.format);
+            native.context.resolveSubresource(r, source, desc.format);
             native.context.copyResource(self.staging.?, r);
         } else {
-            native.context.copyResource(self.staging.?, buffer.?);
+            native.context.copySubresourceRegion(self.staging.?, source, mip);
         }
         self.busy = true;
-        self.color_space = color_space;
         return true;
     }
 
-    /// False while the GPU's still at it.
-    fn land(self: *Copy, context: *d3d11.DeviceContext, point: capture.Point, captures: *capture.Captures) bool {
+    const Landed = union(enum) { waiting, failed, done: d3d11.MappedSubresource };
+
+    /// Unmap after `.done`.
+    fn land(self: *Copy, context: *d3d11.DeviceContext) Landed {
         var mapped: d3d11.MappedSubresource = .{};
         const hr = context.mapNoWait(self.staging.?, &mapped);
-        if (hr == d3d11.still_drawing) return false;
+        if (hr == d3d11.still_drawing) return .waiting;
         self.busy = false;
-        if (!com.succeeded(hr)) {
-            captures.failed(point);
-            return true;
-        }
-        defer context.unmap(self.staging.?);
-        const format = capture.Format.fromDxgi(self.desc.format);
-        const len = capture.Image.size(self.desc.width, self.desc.height, mapped.row_pitch, format);
-        captures.done(&.{
-            .point = point,
-            .width = self.desc.width,
-            .height = self.desc.height,
-            .pitch = mapped.row_pitch,
-            .format = format,
-            .native_format = self.desc.format,
-            .color_space = self.color_space,
-            .pixels = @as([*]const u8, @ptrCast(mapped.data.?))[0..len],
-        });
-        return true;
+        return if (com.succeeded(hr)) .{ .done = mapped } else .failed;
     }
 };
 
@@ -92,14 +80,71 @@ fn copyAt(self: *D3d11, native: d3d11.Native, frame: *const Frame, point: captur
     if (!captures.want(point)) return;
     const copy = &self.copies[@backingInt(point)];
     if (copy.busy) return;
-    if (copy.take(native, frame.color_space)) captures.started(point) else captures.failed(point);
+    var buffer: ?*anyopaque = null;
+    if (!com.succeeded(native.swap_chain.getBuffer(0, &d3d11.IID_ID3D11Texture2D, &buffer))) return captures.failed(point);
+    defer com.release(buffer.?);
+    if (capture.Format.fromDxgi(d3d11.textureDesc(buffer.?).format) == .unknown or !copy.take(native, buffer.?, 0)) return captures.failed(point);
+    copy.color_space = frame.color_space;
+    captures.started(point);
+}
+
+fn readTexture(self: *D3d11, native: d3d11.Native, readbacks: *readback.Queue) void {
+    if (self.slot.busy()) return;
+    const request = readbacks.next(.d3d11) orelse return;
+    self.slot.request = request;
+    // Unity hands out `ID3D11Resource`
+    const texture = com.query(request.source.d3d11, &d3d11.IID_ID3D11Texture2D) orelse return self.slot.failed(.unsupported);
+    defer com.release(texture);
+    const desc = d3d11.textureDesc(texture);
+    if (readback.rowBytes(desc.format, 1) == null or request.mip >= desc.mip_levels) return self.slot.failed(.unsupported);
+    if (!self.texture.take(native, texture, request.mip)) self.slot.failed(.unreadable);
+}
+
+pub fn readingTexture(self: *const D3d11) bool {
+    return self.slot.busy();
 }
 
 pub fn poll(self: *D3d11, frame: *const Frame, captures: *capture.Captures) void {
     const native = d3d11.fromFrame(frame) orelse return;
     for (&self.copies, 0..) |*copy, i| {
-        if (captures.check(@fromBackingInt(@intCast(i)), copy.busy)) _ = copy.land(native.context, @fromBackingInt(@intCast(i)), captures);
+        const point: capture.Point = @fromBackingInt(@intCast(i));
+        if (!captures.check(point, copy.busy)) continue;
+        switch (copy.land(native.context)) {
+            .waiting => {},
+            .failed => captures.failed(point),
+            .done => |mapped| {
+                defer native.context.unmap(copy.staging.?);
+                const format = capture.Format.fromDxgi(copy.desc.format);
+                captures.done(&.{
+                    .point = point,
+                    .width = copy.desc.width,
+                    .height = copy.desc.height,
+                    .pitch = mapped.row_pitch,
+                    .format = format,
+                    .native_format = copy.desc.format,
+                    .color_space = copy.color_space,
+                    .pixels = @as([*]const u8, @ptrCast(mapped.data.?))[0..capture.Image.size(copy.desc.width, copy.desc.height, mapped.row_pitch, format)],
+                });
+            },
+        }
     }
+    if (self.texture.busy) switch (self.texture.land(native.context)) {
+        .waiting => {},
+        .failed => self.slot.failed(.unreadable),
+        .done => |mapped| {
+            defer native.context.unmap(self.texture.staging.?);
+            const d = self.texture.desc;
+            const len = readback.size(d.format, d.width, d.height, mapped.row_pitch) orelse return self.slot.failed(.unsupported);
+            self.slot.done(&.{
+                .width = d.width,
+                .height = d.height,
+                .pitch = mapped.row_pitch,
+                .format = d.format,
+                .native_format = d.format,
+                .pixels = @as([*]const u8, @ptrCast(mapped.data.?))[0..len],
+            });
+        },
+    };
 }
 
 pub fn init(frame: *const Frame) error{BackendFailed}!D3d11 {
@@ -130,8 +175,9 @@ pub fn drawStarted(self: *D3d11) void {
     if (self.output.mode() != 0 and self.straight_hdr) hdr.drawFirst(hdr.d3d11_callback, null);
 }
 
-pub fn render(self: *D3d11, frame: *const Frame, draw_data: *c.ImDrawData, captures: *capture.Captures) void {
+pub fn render(self: *D3d11, frame: *const Frame, draw_data: *c.ImDrawData, captures: *capture.Captures, readbacks: *readback.Queue) void {
     const native = d3d11.fromFrame(frame) orelse return;
+    self.readTexture(native, readbacks);
     const target = self.target orelse return;
     self.copyAt(native, frame, .before, captures);
     const through = !self.straight_hdr and self.output.mode() != 0 and
@@ -154,6 +200,8 @@ pub fn renderPlatformWindows(_: *D3d11, frame: *const Frame) void {
 
 pub fn releaseTarget(self: *D3d11) void {
     for (&self.copies) |*copy| copy.release();
+    self.texture.release();
+    self.slot.failed(.dropped);
     if (self.target) |t| com.release(t);
     self.target = null;
     self.target_owner = null;

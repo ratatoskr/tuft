@@ -15,6 +15,7 @@ const dxgi = gfx.dxgi;
 const Frame = gfx.Frame;
 const hdr = @import("hdr.zig");
 const capture = @import("../capture.zig");
+const readback = @import("../readback.zig");
 
 const max_buffers = 16;
 /// Also the viewport swap chains' buffer count; more breaks some games' DXGI, like Visions of Mana's.
@@ -47,6 +48,8 @@ const State = struct {
     target_owner: ?*anyopaque = null,
     output: hdr.Output = .{},
     copies: [2]Copy = @splat(.{}),
+    texture: Copy = .{},
+    slot: readback.Slot = .{},
     /// HDR's drawn into this as SDR, then converted onto the game's buffer. Made with the targets.
     ui: ?*d3d12.Resource = null,
     /// Its slot in `srv_heap`, kept once taken.
@@ -92,9 +95,33 @@ const State = struct {
         return self;
     }
 
+    /// Records the next texture read on `list`, true if it did.
+    fn readTexture(self: *State, readbacks: *readback.Queue) bool {
+        if (self.slot.busy()) return false;
+        const request = readbacks.next(.d3d12) orelse return false;
+        self.slot.request = request;
+        const source = request.source.d3d12;
+        const texture: *d3d12.Resource = @ptrCast(source.resource);
+        if (readback.rowBytes(texture.getDesc().format, 1) == null) {
+            self.slot.failed(.unsupported);
+            return false;
+        }
+        if (!self.texture.prepare(self.device, texture, request.mip)) {
+            self.slot.failed(.unreadable);
+            return false;
+        }
+        const moves = source.state != d3d12.RESOURCE_STATE_COPY_SOURCE;
+        if (moves) self.list.transition(texture, source.state, d3d12.RESOURCE_STATE_COPY_SOURCE);
+        self.texture.record(self.list, texture, request.mip);
+        if (moves) self.list.transition(texture, d3d12.RESOURCE_STATE_COPY_SOURCE, source.state);
+        return true;
+    }
+
     fn destroy(self: *State) void {
         self.waitIdle();
         self.releaseTargets();
+        self.texture.release();
+        self.slot.failed(.dropped);
         for (self.allocators) |a| if (a) |allocator| com.release(allocator);
         com.release(self.list);
         com.release(self.fence);
@@ -203,13 +230,11 @@ const State = struct {
     }
 };
 
-/// A readback buffer the back buffer gets copied into on our command list.
+/// A readback buffer a texture's mip gets copied into on our command list.
 const Copy = struct {
     readback: ?*d3d12.Resource = null,
     size: u64 = 0,
     footprint: d3d12.PlacedFootprint = .{},
-    width: u32 = 0,
-    height: u32 = 0,
     /// Done once the fence gets here.
     fence_value: u64 = 0,
     busy: bool = false,
@@ -220,12 +245,13 @@ const Copy = struct {
         self.* = .{};
     }
 
-    /// Room for `buffer`, false if it can't be copied.
-    fn prepare(self: *Copy, device: *d3d12.Device, buffer: *d3d12.Resource) bool {
-        const desc = buffer.getDesc();
-        if (capture.Format.fromDxgi(desc.format) == .unknown or desc.sample_count > 1) return false;
+    /// Room for `mip` of `texture`, false if it can't be copied.
+    fn prepare(self: *Copy, device: *d3d12.Device, texture: *d3d12.Resource, mip: u32) bool {
+        const desc = texture.getDesc();
+        // 2D only
+        if (desc.dimension != 3 or desc.sample_count > 1 or mip >= desc.mip_levels) return false;
         var footprint: d3d12.PlacedFootprint = .{};
-        const size = device.copyableFootprint(&desc, &footprint);
+        const size = device.copyableFootprint(&desc, mip, &footprint);
         if (size == 0 or size == std.math.maxInt(u64)) return false;
         if (self.readback == null or self.size < size) {
             self.release();
@@ -233,33 +259,21 @@ const Copy = struct {
             self.size = size;
         }
         self.footprint = footprint;
-        self.width = @intCast(desc.width);
-        self.height = desc.height;
         return true;
     }
 
-    fn record(self: *Copy, list: *d3d12.GraphicsCommandList, buffer: *d3d12.Resource) void {
-        list.copyTextureRegion(&.placed(self.readback.?, self.footprint), &.subresource(buffer, 0));
+    fn record(self: *Copy, list: *d3d12.GraphicsCommandList, texture: *d3d12.Resource, mip: u32) void {
+        list.copyTextureRegion(&.placed(self.readback.?, self.footprint), &.subresource(texture, mip));
     }
 
-    fn land(self: *Copy, fence: *d3d12.Fence, point: capture.Point, captures: *capture.Captures) void {
-        if (fence.completedValue() < self.fence_value) return;
+    const Landed = union(enum) { waiting, failed, done: []const u8 };
+
+    /// From the footprint's start. Unmap after `.done`.
+    fn land(self: *Copy, fence: *d3d12.Fence) Landed {
+        if (fence.completedValue() < self.fence_value) return .waiting;
         self.busy = false;
-        const readback = self.readback.?;
-        const data = readback.map() orelse return captures.failed(point);
-        defer readback.unmap();
-        const format = capture.Format.fromDxgi(self.footprint.format);
-        const pitch = self.footprint.row_pitch;
-        captures.done(&.{
-            .point = point,
-            .width = self.width,
-            .height = self.height,
-            .pitch = pitch,
-            .format = format,
-            .native_format = self.footprint.format,
-            .color_space = self.color_space,
-            .pixels = data[@intCast(self.footprint.offset)..][0..capture.Image.size(self.width, self.height, pitch, format)],
-        });
+        const data = self.readback.?.map() orelse return .failed;
+        return .{ .done = data[@intCast(self.footprint.offset)..@intCast(self.size)] };
     }
 };
 
@@ -324,7 +338,7 @@ pub fn drawStarted(self: *D3d12) void {
     if (!through and (s.output.mode() != 0 or s.format != dxgi.FORMAT_R8G8B8A8_UNORM)) hdr.drawFirst(hdr.d3d12_callback, @ptrFromInt(s.format));
 }
 
-pub fn render(self: *D3d12, frame: *const Frame, draw_data: *c.ImDrawData, captures: *capture.Captures) void {
+pub fn render(self: *D3d12, frame: *const Frame, draw_data: *c.ImDrawData, captures: *capture.Captures, readbacks: *readback.Queue) void {
     const native = d3d12.fromFrame(frame) orelse return;
     const s = self.state;
     const index = d3d12.currentBackBufferIndex(native.swap_chain);
@@ -341,12 +355,15 @@ pub fn render(self: *D3d12, frame: *const Frame, draw_data: *c.ImDrawData, captu
     for ([_]capture.Point{ .before, .after }) |point| {
         const copy = &s.copies[@backingInt(point)];
         if (!captures.want(point) or copy.busy) continue;
-        if (copy.prepare(s.device, buffer)) taking.insert(point) else captures.failed(point);
+        if (capture.Format.fromDxgi(buffer.getDesc().format) != .unknown and copy.prepare(s.device, buffer, 0)) taking.insert(point) else captures.failed(point);
     }
+    const reading = s.readTexture(readbacks);
+    // Fails it if this frame's submit doesn't happen
+    defer if (reading and !s.texture.busy) s.slot.failed(.unreadable);
 
     if (taking.contains(.before)) {
         s.list.transition(buffer, d3d12.RESOURCE_STATE_PRESENT, d3d12.RESOURCE_STATE_COPY_SOURCE);
-        s.copies[0].record(s.list, buffer);
+        s.copies[0].record(s.list, buffer, 0);
         s.list.transition(buffer, d3d12.RESOURCE_STATE_COPY_SOURCE, d3d12.RESOURCE_STATE_RENDER_TARGET);
     } else {
         s.list.transition(buffer, d3d12.RESOURCE_STATE_PRESENT, d3d12.RESOURCE_STATE_RENDER_TARGET);
@@ -371,7 +388,7 @@ pub fn render(self: *D3d12, frame: *const Frame, draw_data: *c.ImDrawData, captu
     }
     if (taking.contains(.after)) {
         s.list.transition(buffer, d3d12.RESOURCE_STATE_RENDER_TARGET, d3d12.RESOURCE_STATE_COPY_SOURCE);
-        s.copies[1].record(s.list, buffer);
+        s.copies[1].record(s.list, buffer, 0);
         s.list.transition(buffer, d3d12.RESOURCE_STATE_COPY_SOURCE, d3d12.RESOURCE_STATE_PRESENT);
     } else {
         s.list.transition(buffer, d3d12.RESOURCE_STATE_RENDER_TARGET, d3d12.RESOURCE_STATE_PRESENT);
@@ -391,13 +408,51 @@ pub fn render(self: *D3d12, frame: *const Frame, draw_data: *c.ImDrawData, captu
         copy.color_space = frame.color_space;
         captures.started(point);
     }
+    if (reading) {
+        s.texture.busy = true;
+        s.texture.fence_value = s.fence_value;
+    }
+}
+
+pub fn readingTexture(self: *const D3d12) bool {
+    return self.state.slot.busy();
 }
 
 pub fn poll(self: *D3d12, _: *const Frame, captures: *capture.Captures) void {
     const s = self.state;
     for (&s.copies, 0..) |*copy, i| {
-        if (captures.check(@fromBackingInt(@intCast(i)), copy.busy)) copy.land(s.fence, @fromBackingInt(@intCast(i)), captures);
+        const point: capture.Point = @fromBackingInt(@intCast(i));
+        if (!captures.check(point, copy.busy)) continue;
+        switch (copy.land(s.fence)) {
+            .waiting => {},
+            .failed => captures.failed(point),
+            .done => |data| {
+                defer copy.readback.?.unmap();
+                const f = copy.footprint;
+                const format = capture.Format.fromDxgi(f.format);
+                captures.done(&.{
+                    .point = point,
+                    .width = f.width,
+                    .height = f.height,
+                    .pitch = f.row_pitch,
+                    .format = format,
+                    .native_format = f.format,
+                    .color_space = copy.color_space,
+                    .pixels = data[0..capture.Image.size(f.width, f.height, f.row_pitch, format)],
+                });
+            },
+        }
     }
+    if (s.texture.busy) switch (s.texture.land(s.fence)) {
+        .waiting => {},
+        .failed => s.slot.failed(.unreadable),
+        .done => |data| {
+            defer s.texture.readback.?.unmap();
+            const f = s.texture.footprint;
+            const len = readback.size(f.format, f.width, f.height, f.row_pitch) orelse return s.slot.failed(.unsupported);
+            s.slot.done(&.{ .width = f.width, .height = f.height, .pitch = f.row_pitch, .format = f.format, .native_format = f.format, .pixels = data[0..len] });
+        },
+    };
 }
 
 /// The backend records and submits these on the queue itself.

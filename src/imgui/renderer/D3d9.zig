@@ -13,6 +13,7 @@ const com = gfx.com;
 const d3d9 = gfx.d3d9;
 const Frame = gfx.Frame;
 const capture = @import("../capture.zig");
+const readback = @import("../readback.zig");
 
 device: *anyopaque,
 /// Freed for a reset and need remaking.
@@ -75,6 +76,46 @@ fn copyAt(self: *D3d9, device: *d3d9.Device, back_buffer: *d3d9.Surface, frame: 
     if (copy.take(device, back_buffer, frame.color_space)) captures.started(point) else captures.failed(point);
 }
 
+/// Waits for the GPU, since D3D9 has nothing to copy a texture into for later.
+fn readTexture(device: *d3d9.Device, readbacks: *readback.Queue) void {
+    const request = readbacks.next(.d3d9) orelse return;
+    var slot: readback.Slot = .{ .request = request };
+    const texture: *d3d9.Texture = @ptrCast(request.source.d3d9);
+    if (texture.getType() != d3d9.RTYPE_TEXTURE or request.mip >= texture.getLevelCount()) return slot.failed(.unsupported);
+    const level = texture.getSurfaceLevel(request.mip) orelse return slot.failed(.unreadable);
+    defer com.release(level);
+    const desc = level.getDesc() orelse return slot.failed(.unreadable);
+    const format = readback.dxgiFromD3d9(desc.format);
+    if (format == 0) return slot.failed(.unsupported);
+
+    // Managed and system memory ones lock as they are. Default pool ones go to system memory first
+    var system: ?*d3d9.Surface = null;
+    defer if (system) |s| com.release(s);
+    if (desc.pool == d3d9.POOL_DEFAULT) {
+        system = device.createOffscreenPlainSurface(desc.width, desc.height, desc.format) orelse return slot.failed(.unreadable);
+        var from = level;
+        var target: ?*d3d9.Surface = null;
+        defer if (target) |t| com.release(t);
+        if (desc.usage & d3d9.USAGE_RENDERTARGET == 0) {
+            // Drawn onto a render target first. Compressed ones can't be
+            target = device.createRenderTarget(desc.width, desc.height, desc.format) orelse return slot.failed(.unreadable);
+            if (!com.succeeded(device.stretchRect(level, target.?))) return slot.failed(.unreadable);
+            from = target.?;
+        }
+        if (!com.succeeded(device.getRenderTargetData(from, system.?))) return slot.failed(.unreadable);
+    }
+    const surface = system orelse level;
+    const locked = surface.lockRect(d3d9.LOCK_READONLY) orelse return slot.failed(.unreadable);
+    defer surface.unlockRect();
+    const pitch: u32 = @intCast(locked.pitch);
+    const len = readback.size(format, desc.width, desc.height, pitch) orelse return slot.failed(.unsupported);
+    slot.done(&.{ .width = desc.width, .height = desc.height, .pitch = pitch, .format = format, .native_format = desc.format, .pixels = locked.bits.?[0..len] });
+}
+
+pub fn readingTexture(_: *const D3d9) bool {
+    return false;
+}
+
 /// Copies from last frame. The GPU's had a frame to get them done, so reading rarely waits.
 pub fn poll(self: *D3d9, frame: *const Frame, captures: *capture.Captures) void {
     const native = d3d9.fromFrame(frame) orelse return;
@@ -111,9 +152,10 @@ pub fn beginFrame(self: *D3d9, frame: *const Frame) bool {
 
 pub fn drawStarted(_: *D3d9) void {}
 
-pub fn render(self: *D3d9, frame: *const Frame, draw_data: *c.ImDrawData, captures: *capture.Captures) void {
+pub fn render(self: *D3d9, frame: *const Frame, draw_data: *c.ImDrawData, captures: *capture.Captures, readbacks: *readback.Queue) void {
     const native = d3d9.fromFrame(frame) orelse return;
     const device = native.device;
+    readTexture(device, readbacks);
     const back_buffer = device.getBackBuffer(0) orelse return;
     defer com.release(back_buffer);
     const saved = device.getRenderTarget(0);

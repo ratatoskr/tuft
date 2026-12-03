@@ -221,7 +221,9 @@ pub fn build(b: *std.Build) void {
         .{ .name = "tuft_input", .module = input },
         .{ .name = "tuft_math", .module = math },
     });
+    const texzel = b.dependency("texzel", .{ .target = target, .optimize = optimize, .stb = true });
     const imgui_mod = ctx.addModule("imgui", &.{
+        .{ .name = "texzel", .module = texzel.module("texzel") },
         .{ .name = "tuft_imgui_c", .module = imgui_c },
         .{ .name = "tuft_ui", .module = ui_mod },
         .{ .name = "tuft_input", .module = input },
@@ -236,7 +238,6 @@ pub fn build(b: *std.Build) void {
     imgui_mod.linkLibrary(imgui.library(b, target, optimize, vulkan_headers));
 
     // Plain CPU work on libc, so plugins can have it without ImGui
-    const texzel = b.dependency("texzel", .{ .target = target, .optimize = optimize, .stb = true });
     _ = ctx.addModule("image", &.{
         .{ .name = "texzel", .module = texzel.module("texzel") },
     });

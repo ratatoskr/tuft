@@ -310,6 +310,184 @@ test "captures before and after drawing" {
     }
 }
 
+// Texture reads
+
+const readback = @import("readback.zig");
+
+const Reads = struct {
+    got: ?Got = null,
+    failed: ?readback.Failure = null,
+
+    const Got = struct { width: u32, height: u32, pitch: u32, format: u32, first: [8]u8 };
+
+    fn onResult(self: *Reads, result: readback.Result) void {
+        switch (result) {
+            .done => |t| self.got = .{ .width = t.width, .height = t.height, .pitch = t.pitch, .format = t.format, .first = t.pixels[0..8].* },
+            .failed => |why| self.failed = why,
+        }
+    }
+
+    fn wait(self: *Reads, game: *Game) !Got {
+        var frames: u32 = 0;
+        while (self.got == null and self.failed == null and frames < max_wait_frames) : (frames += 1) waitFrame(game);
+        if (self.failed) |why| {
+            std.debug.print("read failed: {t}\n", .{why});
+            return error.TestUnexpectedResult;
+        }
+        return self.got orelse error.Timeout;
+    }
+};
+
+/// Two mips, 4x4 then 2x2, each one color.
+const mip_colors = [2][4]u8{ .{ 10, 20, 30, 255 }, .{ 40, 50, 60, 255 } };
+
+/// A texture of the API's own to read mip 1 of. D3D12 and Vulkan read a swapchain image instead.
+const GameTexture = struct {
+    source: readback.Source,
+    mip: u32 = 1,
+    /// For mip 1, else just a size and format check.
+    want: ?Reads.Got,
+
+    const pixels: [2][16][4]u8 = .{ @splat(mip_colors[0]), @splat(mip_colors[1]) };
+    const rgba: Reads.Got = .{ .width = 2, .height = 2, .pitch = 8, .format = 28, .first = mip_colors[1] ++ mip_colors[1] };
+
+    fn make(game: *Game) !GameTexture {
+        switch (game.surface) {
+            inline .d3d11, .d3d10 => |*d, api| {
+                const ns = if (api == .d3d11) gfx.d3d11 else gfx.d3d10;
+                const initial = [_]ns.SubresourceData{ .{ .data = &pixels[0], .row_pitch = 16 }, .{ .data = &pixels[1], .row_pitch = 8 } };
+                const texture = d.device.createTexture2DWith(&.{ .width = 4, .height = 4, .mip_levels = 2, .format = 28, .bind_flags = 8 }, &initial) orelse return error.NoTexture;
+                return .{ .source = @unionInit(readback.Source, @tagName(api), texture), .want = rgba };
+            },
+            .d3d9 => |*d| {
+                const d3d9 = gfx.d3d9;
+                const texture = d.device.createTexture(4, 4, 2, 0, 21, d3d9.POOL_MANAGED) orelse return error.NoTexture;
+                for (0..2) |level| {
+                    const surface = texture.getSurfaceLevel(@intCast(level)).?;
+                    defer gfx.com.release(surface);
+                    const locked = surface.lockRect(0).?;
+                    const bits: [*]u8 = @constCast(locked.bits.?);
+                    const side = @as(usize, 4) >> @intCast(level);
+                    const c4 = mip_colors[level];
+                    for (0..side) |y| for (0..side) |x| {
+                        @memcpy(bits[y * @as(usize, @intCast(locked.pitch)) + x * 4 ..][0..4], &[4]u8{ c4[2], c4[1], c4[0], c4[3] });
+                    };
+                    surface.unlockRect();
+                }
+                const bgra = [4]u8{ 60, 50, 40, 255 };
+                return .{ .source = .{ .d3d9 = texture }, .want = .{ .width = 2, .height = 2, .pitch = 8, .format = 87, .first = bgra ++ bgra } };
+            },
+            .opengl => {
+                const gl = TestGl.load() orelse return error.NoTexture;
+                var name: u32 = 0;
+                gl.genTextures(1, &name);
+                gl.bindTexture(0x0DE1, name);
+                gl.texImage2D(0x0DE1, 0, 0x8058, 4, 4, 0, 0x1908, 0x1401, &pixels[0]);
+                gl.texImage2D(0x0DE1, 1, 0x8058, 2, 2, 0, 0x1908, 0x1401, &pixels[1]);
+                gl.bindTexture(0x0DE1, 0);
+                return .{ .source = .{ .opengl = name }, .want = rgba };
+            },
+            .d3d12 => |*d| {
+                const buffer = gfx.d3d12.backBuffer(d.swap_chain, 0) orelse return error.NoTexture;
+                return .{ .source = .{ .d3d12 = .{ .resource = buffer, .state = gfx.d3d12.RESOURCE_STATE_PRESENT } }, .mip = 0, .want = null };
+            },
+            .vulkan => |v| {
+                const source: readback.Source.Vulkan = .{ .image = v.images[0], .format = v.format.format, .width = v.extent.width, .height = v.extent.height, .layout = gfx.vulkan.image_layout_present_src };
+                return .{ .source = .{ .vulkan = source }, .mip = 0, .want = null };
+            },
+        }
+    }
+
+    fn destroy(self: *GameTexture) void {
+        switch (self.source) {
+            .opengl => |name| if (TestGl.load()) |gl| gl.deleteTextures(1, &name),
+            inline .d3d11, .d3d10, .d3d9 => |p| gfx.com.release(p),
+            .d3d12 => |d| gfx.com.release(d.resource),
+            .vulkan => {},
+        }
+    }
+};
+
+const TestGl = struct {
+    genTextures: *const fn (i32, *u32) callconv(.winapi) void,
+    deleteTextures: *const fn (i32, *const u32) callconv(.winapi) void,
+    bindTexture: *const fn (u32, u32) callconv(.winapi) void,
+    texImage2D: *const fn (u32, i32, i32, i32, i32, i32, u32, u32, ?*const anyopaque) callconv(.winapi) void,
+
+    fn load() ?TestGl {
+        var gl: TestGl = undefined;
+        const info = @typeInfo(TestGl).@"struct";
+        inline for (info.field_names, info.field_types) |name, Field| {
+            @field(gl, name) = gfx.opengl.glProc(@typeInfo(Field).pointer.child, std.fmt.comptimePrint("gl{c}{s}", .{ comptime std.ascii.toUpper(name[0]), name[1..] })) orelse return null;
+        }
+        return gl;
+    }
+};
+
+test "textures read back on every api" {
+    inline for (all_apis) |api| {
+        var game: Game = undefined;
+        try game.init(.{ .api = api });
+        defer game.deinit();
+        errdefer std.debug.print("texture read failed on {t}\n", .{api});
+        // Every swapchain image's been presented once
+        for (0..4) |_| game.present();
+        var texture: GameTexture = try .make(&game);
+        defer texture.destroy();
+        var reads: Reads = .{};
+        game.host.readTexture(.{ .source = texture.source, .mip = texture.mip, .sink = .of(Reads, &reads, Reads.onResult) });
+        const got = try reads.wait(&game);
+        if (texture.want) |want| {
+            // Rows can be padded
+            try testing.expect(got.pitch >= want.pitch);
+            try testing.expectEqual(want, Reads.Got{ .width = got.width, .height = got.height, .pitch = want.pitch, .format = got.format, .first = got.first });
+        } else {
+            try testing.expect(got.width > 0 and got.height > 0 and got.pitch >= got.width * 4);
+            try testing.expect(got.format == 28 or got.format == 87);
+        }
+
+        // Ones for another API fail rather than wait
+        reads = .{};
+        game.host.readTexture(.{ .source = if (api == .opengl) .{ .d3d11 = @ptrFromInt(8) } else .{ .opengl = 1 }, .sink = .of(Reads, &reads, Reads.onResult) });
+        game.present();
+        try testing.expectEqual(@as(?readback.Failure, .unsupported), reads.failed);
+    }
+}
+
+test "compressed textures read back as blocks" {
+    var game: Game = undefined;
+    try game.init(.{ .api = .d3d11 });
+    defer game.deinit();
+    game.present();
+    // 8x4 BC1 is two blocks side by side
+    const blocks = [16]u8{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    const initial = [_]gfx.d3d11.SubresourceData{.{ .data = &blocks, .row_pitch = 16 }};
+    const texture = game.surface.d3d11.device.createTexture2DWith(&.{ .width = 8, .height = 4, .format = 71, .bind_flags = 8 }, &initial) orelse return error.NoTexture;
+    defer gfx.com.release(texture);
+
+    const Blocks = struct {
+        bytes: ?[16]u8 = null,
+        pitch: u32 = 0,
+        failed: bool = false,
+        fn onResult(self: *@This(), result: readback.Result) void {
+            switch (result) {
+                .done => |t| {
+                    self.pitch = t.pitch;
+                    self.bytes = t.pixels[0..16].*;
+                },
+                .failed => self.failed = true,
+            }
+        }
+    };
+    var got: Blocks = .{};
+    game.host.readTexture(.{ .source = .{ .d3d11 = texture }, .sink = .of(Blocks, &got, Blocks.onResult) });
+    var frames: u32 = 0;
+    while (got.bytes == null and !got.failed and frames < max_wait_frames) : (frames += 1) waitFrame(&game);
+    try testing.expect(!got.failed);
+    try testing.expect(got.pitch >= 16);
+    try testing.expectEqual(blocks, got.bytes.?);
+}
+
 // HDR
 
 /// Reads back the white square's pixel just before the present. D3D11 only.

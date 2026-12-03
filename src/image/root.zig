@@ -2,7 +2,8 @@
 //! Slow, so keep it off the render thread. Needs only libc, so plugins can use it. Files go through texzel.
 
 const std = @import("std");
-const texzel = @import("texzel");
+/// For textures past what this wraps, like a GPU surface in any DXGI format.
+pub const texzel = @import("texzel");
 const RGBA8U = texzel.pixel_formats.RGBA8U;
 
 comptime {

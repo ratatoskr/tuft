@@ -18,8 +18,8 @@
             .hash = "salamander-0.0.1-6ZeDNrVwGQAdXU68WadNXaCTROsavVBnma79TXC5yACj",
         },
         .texzel = .{
-            .url = "git+https://github.com/asgardkat/texzel#5d1ff29b2b7248c6a12b5c05d3b660940268fff3",
-            .hash = "texzel-0.0.0-3wtYWCcoWwEidPjVMScPFISeG4NsUCKOFxRrcAikSgYL",
+            .url = "git+https://github.com/asgardkat/texzel#43ed545c5f3862b95b84d90c7d0e49d55e4724b8",
+            .hash = "texzel-0.0.0-3wtYWLFCWwFnGFiFx9UQtQlKfs3-RCkh7l71G-9mEvOK",
         },
         .vulkan_headers = .{
             .url = "git+https://github.com/KhronosGroup/Vulkan-Headers?ref=v1.4.369#d277a0a3cda9c682708c93279f0c72cd6b0ae3f3",

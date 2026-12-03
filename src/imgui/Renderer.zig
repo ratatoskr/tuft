@@ -8,6 +8,7 @@ const gfx = @import("tuft_gfx");
 
 const c = @import("root.zig").c;
 const capture = @import("capture.zig");
+const readback = @import("readback.zig");
 pub const D3d11 = @import("renderer/D3d11.zig");
 pub const D3d9 = @import("renderer/D3d9.zig");
 pub const D3d10 = @import("renderer/D3d10.zig");
@@ -64,16 +65,19 @@ pub fn drawStarted(self: *Renderer) void {
     }
 }
 
-/// Copies the wanted capture points around ImGui's drawing.
-pub fn render(self: *Renderer, frame: *const Frame, draw_data: *c.ImDrawData, captures: *capture.Captures) void {
+/// Copies the wanted capture points around ImGui's drawing, and starts the next texture read.
+pub fn render(self: *Renderer, frame: *const Frame, draw_data: *c.ImDrawData, captures: *capture.Captures, readbacks: *readback.Queue) void {
     switch (self.backend) {
-        inline else => |*b| b.render(frame, draw_data, captures),
+        inline else => |*b| b.render(frame, draw_data, captures, readbacks),
     }
 }
 
 /// Hands over copies the GPU is done with.
 pub fn poll(self: *Renderer, frame: *const Frame, captures: *capture.Captures) void {
-    if (captures.in_flight.count() == 0) return;
+    const reading = switch (self.backend) {
+        inline else => |*b| b.readingTexture(),
+    };
+    if (captures.in_flight.count() == 0 and !reading) return;
     switch (self.backend) {
         inline else => |*b| b.poll(frame, captures),
     }

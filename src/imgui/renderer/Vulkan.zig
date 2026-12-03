@@ -14,6 +14,7 @@ const Frame = gfx.Frame;
 const hdr = @import("hdr.zig");
 const Composite = @import("VulkanComposite.zig");
 const capture = @import("../capture.zig");
+const readback = @import("../readback.zig");
 const log = std.log.scoped(.tuft_imgui);
 
 /// Drivers reject surfaces from other instances with the game's device.
@@ -153,6 +154,8 @@ const State = struct {
     /// The swapchain's images can be copied out of.
     copyable: bool = false,
     copies: [2]Copy = @splat(.{}),
+    texture: Copy = .{},
+    slot: readback.Slot = .{},
     /// HDR's drawn through this, made with the rest when the output's HDR. Null in SDR, or when it
     /// couldn't be made, which draws straight with the HDR pipeline instead.
     composite: ?Composite = null,
@@ -301,6 +304,8 @@ const State = struct {
         if (self.composite) |*comp| comp.destroy(self);
         self.composite = null;
         for (&self.copies) |*copy| copy.release(self);
+        self.texture.release(self);
+        self.slot.failed(.dropped);
         for (0..self.count) |i| {
             f.vkDestroySemaphore(device, self.drawn[i], null);
             f.vkDestroyFence(device, self.fences[i], null);
@@ -390,6 +395,63 @@ const State = struct {
                 f.vkCmdPipelineBarrier(cb, c.VK_PIPELINE_STAGE_TRANSFER_BIT, c.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT | c.VK_PIPELINE_STAGE_HOST_BIT, 0, 0, null, 1, &host, 1, &back);
             },
         }
+    }
+
+    /// Room for the next texture read, if there's one.
+    fn readTexture(self: *State, readbacks: *readback.Queue) ?Reading {
+        if (self.slot.busy()) return null;
+        const request = readbacks.next(.vulkan) orelse return null;
+        self.slot.request = request;
+        const source = request.source.vulkan;
+        const format = readback.dxgiFromVulkan(source.format);
+        const width = readback.mipSide(source.width, request.mip);
+        const height = readback.mipSide(source.height, request.mip);
+        const pitch = readback.rowBytes(format, width) orelse {
+            self.slot.failed(.unsupported);
+            return null;
+        };
+        if (!self.texture.prepare(self, width, height, source.format, readback.size(format, width, height, pitch).?)) {
+            self.slot.failed(.unreadable);
+            return null;
+        }
+        return .{ .source = source, .mip = request.mip };
+    }
+
+    /// Puts the image back in its layout after.
+    fn recordTextureCopy(self: *State, cb: c.VkCommandBuffer, reading: Reading) void {
+        const f = self.fns;
+        const source = reading.source;
+        var to_copy = std.mem.zeroes(c.VkImageMemoryBarrier);
+        to_copy.sType = c.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        to_copy.srcAccessMask = c.VK_ACCESS_MEMORY_WRITE_BIT;
+        to_copy.dstAccessMask = c.VK_ACCESS_TRANSFER_READ_BIT;
+        to_copy.oldLayout = source.layout;
+        to_copy.newLayout = c.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        to_copy.srcQueueFamilyIndex = c.VK_QUEUE_FAMILY_IGNORED;
+        to_copy.dstQueueFamilyIndex = c.VK_QUEUE_FAMILY_IGNORED;
+        to_copy.image = handle(c.VkImage, source.image);
+        to_copy.subresourceRange = .{ .aspectMask = c.VK_IMAGE_ASPECT_COLOR_BIT, .baseMipLevel = reading.mip, .levelCount = 1, .baseArrayLayer = 0, .layerCount = 1 };
+        f.vkCmdPipelineBarrier(cb, c.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, c.VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, null, 0, null, 1, &to_copy);
+
+        var region = std.mem.zeroes(c.VkBufferImageCopy);
+        region.imageSubresource = .{ .aspectMask = c.VK_IMAGE_ASPECT_COLOR_BIT, .mipLevel = reading.mip, .baseArrayLayer = 0, .layerCount = 1 };
+        region.imageExtent = .{ .width = self.texture.width, .height = self.texture.height, .depth = 1 };
+        f.vkCmdCopyImageToBuffer(cb, to_copy.image, c.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, self.texture.buffer, 1, &region);
+
+        var back = to_copy;
+        back.srcAccessMask = 0;
+        back.dstAccessMask = c.VK_ACCESS_MEMORY_READ_BIT;
+        back.oldLayout = c.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        back.newLayout = source.layout;
+        var host = std.mem.zeroes(c.VkBufferMemoryBarrier);
+        host.sType = c.VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        host.srcAccessMask = c.VK_ACCESS_TRANSFER_WRITE_BIT;
+        host.dstAccessMask = c.VK_ACCESS_HOST_READ_BIT;
+        host.srcQueueFamilyIndex = c.VK_QUEUE_FAMILY_IGNORED;
+        host.dstQueueFamilyIndex = c.VK_QUEUE_FAMILY_IGNORED;
+        host.buffer = self.texture.buffer;
+        host.size = c.VK_WHOLE_SIZE;
+        f.vkCmdPipelineBarrier(cb, c.VK_PIPELINE_STAGE_TRANSFER_BIT, c.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | c.VK_PIPELINE_STAGE_HOST_BIT, 0, 0, null, 1, &host, 1, &back);
     }
 
     fn dropHdrPipeline(self: *State) void {
@@ -519,11 +581,15 @@ const State = struct {
     }
 };
 
-/// A buffer the swapchain image gets copied into on our command buffer. Stays mapped.
+const Reading = struct { source: readback.Source.Vulkan, mip: u32 };
+
+/// A buffer an image gets copied into on our command buffer. Stays mapped.
 const Copy = struct {
     buffer: c.VkBuffer = std.mem.zeroes(c.VkBuffer),
     memory: c.VkDeviceMemory = std.mem.zeroes(c.VkDeviceMemory),
     mapped: ?[*]const u8 = null,
+    /// What the buffer holds, and how much of it the copy fills.
+    capacity: u64 = 0,
     size: u64 = 0,
     coherent: bool = true,
     width: u32 = 0,
@@ -542,38 +608,45 @@ const Copy = struct {
         self.* = .{};
     }
 
-    /// Room for the swapchain's images, false if they can't be copied.
-    fn prepare(self: *Copy, s: *const State) bool {
-        if (!s.copyable or capture.Format.fromVulkan(s.format) == .unknown) return false;
-        const size = @as(u64, s.extent.width) * s.extent.height * capture.Format.fromVulkan(s.format).bytesPerPixel();
-        if (!isNull(self.buffer) and self.size == size and self.format == s.format) return true;
-        self.release(s);
-        const f = s.fns;
-        const device = s.cDevice();
-        var info = std.mem.zeroes(c.VkBufferCreateInfo);
-        info.sType = c.VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        info.size = size;
-        info.usage = c.VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        info.sharingMode = c.VK_SHARING_MODE_EXCLUSIVE;
-        if (!ok(f.vkCreateBuffer(device, &info, null, &self.buffer))) return false;
-        var needs = std.mem.zeroes(c.VkMemoryRequirements);
-        f.vkGetBufferMemoryRequirements(device, self.buffer, &needs);
-        const kind = s.memoryType(needs.memoryTypeBits) orelse return self.fail(s);
-        var alloc = std.mem.zeroes(c.VkMemoryAllocateInfo);
-        alloc.sType = c.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        alloc.allocationSize = needs.size;
-        alloc.memoryTypeIndex = kind.index;
-        if (!ok(f.vkAllocateMemory(device, &alloc, null, &self.memory))) return self.fail(s);
-        if (!ok(f.vkBindBufferMemory(device, self.buffer, self.memory, 0))) return self.fail(s);
-        var data: ?*anyopaque = null;
-        if (!ok(f.vkMapMemory(device, self.memory, 0, c.VK_WHOLE_SIZE, 0, &data))) return self.fail(s);
-        self.mapped = @ptrCast(data);
-        self.coherent = kind.coherent;
+    /// Room for `size` bytes of a `width` by `height` image.
+    fn prepare(self: *Copy, s: *const State, width: u32, height: u32, format: u32, size: u64) bool {
+        if (isNull(self.buffer) or self.capacity < size) {
+            self.release(s);
+            const f = s.fns;
+            const device = s.cDevice();
+            var info = std.mem.zeroes(c.VkBufferCreateInfo);
+            info.sType = c.VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+            info.size = size;
+            info.usage = c.VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+            info.sharingMode = c.VK_SHARING_MODE_EXCLUSIVE;
+            if (!ok(f.vkCreateBuffer(device, &info, null, &self.buffer))) return false;
+            var needs = std.mem.zeroes(c.VkMemoryRequirements);
+            f.vkGetBufferMemoryRequirements(device, self.buffer, &needs);
+            const kind = s.memoryType(needs.memoryTypeBits) orelse return self.fail(s);
+            var alloc = std.mem.zeroes(c.VkMemoryAllocateInfo);
+            alloc.sType = c.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+            alloc.allocationSize = needs.size;
+            alloc.memoryTypeIndex = kind.index;
+            if (!ok(f.vkAllocateMemory(device, &alloc, null, &self.memory))) return self.fail(s);
+            if (!ok(f.vkBindBufferMemory(device, self.buffer, self.memory, 0))) return self.fail(s);
+            var data: ?*anyopaque = null;
+            if (!ok(f.vkMapMemory(device, self.memory, 0, c.VK_WHOLE_SIZE, 0, &data))) return self.fail(s);
+            self.mapped = @ptrCast(data);
+            self.coherent = kind.coherent;
+            self.capacity = size;
+        }
         self.size = size;
-        self.format = s.format;
-        self.width = s.extent.width;
-        self.height = s.extent.height;
+        self.format = format;
+        self.width = width;
+        self.height = height;
         return true;
+    }
+
+    /// Room for the swapchain's images, false if they can't be copied.
+    fn prepareSwapchain(self: *Copy, s: *const State) bool {
+        const format = capture.Format.fromVulkan(s.format);
+        if (!s.copyable or format == .unknown) return false;
+        return self.prepare(s, s.extent.width, s.extent.height, s.format, @as(u64, s.extent.width) * s.extent.height * format.bytesPerPixel());
     }
 
     fn fail(self: *Copy, s: *const State) bool {
@@ -581,37 +654,59 @@ const Copy = struct {
         return false;
     }
 
-    fn land(self: *Copy, s: *State, point: capture.Point, captures: *capture.Captures) void {
+    const Landed = union(enum) { waiting, failed, done: []const u8 };
+
+    fn land(self: *Copy, s: *State) Landed {
         const i = self.image_index;
-        if (s.pending[i] and s.fns.vkGetFenceStatus(s.cDevice(), s.fences[i]) != c.VK_SUCCESS) return;
+        if (s.pending[i] and s.fns.vkGetFenceStatus(s.cDevice(), s.fences[i]) != c.VK_SUCCESS) return .waiting;
         self.busy = false;
         if (!self.coherent) {
             var range = std.mem.zeroes(c.VkMappedMemoryRange);
             range.sType = c.VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
             range.memory = self.memory;
             range.size = c.VK_WHOLE_SIZE;
-            if (!ok(s.fns.vkInvalidateMappedMemoryRanges(s.cDevice(), 1, &range))) return captures.failed(point);
+            if (!ok(s.fns.vkInvalidateMappedMemoryRanges(s.cDevice(), 1, &range))) return .failed;
         }
-        const format = capture.Format.fromVulkan(self.format);
-        const pitch = self.width * format.bytesPerPixel();
-        captures.done(&.{
-            .point = point,
-            .width = self.width,
-            .height = self.height,
-            .pitch = pitch,
-            .format = format,
-            .native_format = self.format,
-            .color_space = self.color_space,
-            .pixels = self.mapped.?[0..@intCast(self.size)],
-        });
+        return .{ .done = self.mapped.?[0..@intCast(self.size)] };
     }
 };
+
+pub fn readingTexture(self: *const Vulkan) bool {
+    return self.state.slot.busy();
+}
 
 pub fn poll(self: *Vulkan, _: *const Frame, captures: *capture.Captures) void {
     const s = self.state;
     for (&s.copies, 0..) |*copy, i| {
-        if (captures.check(@fromBackingInt(@intCast(i)), copy.busy)) copy.land(s, @fromBackingInt(@intCast(i)), captures);
+        const point: capture.Point = @fromBackingInt(@intCast(i));
+        if (!captures.check(point, copy.busy)) continue;
+        switch (copy.land(s)) {
+            .waiting => {},
+            .failed => captures.failed(point),
+            .done => |pixels| {
+                const format = capture.Format.fromVulkan(copy.format);
+                captures.done(&.{
+                    .point = point,
+                    .width = copy.width,
+                    .height = copy.height,
+                    .pitch = copy.width * format.bytesPerPixel(),
+                    .format = format,
+                    .native_format = copy.format,
+                    .color_space = copy.color_space,
+                    .pixels = pixels,
+                });
+            },
+        }
     }
+    if (s.texture.busy) switch (s.texture.land(s)) {
+        .waiting => {},
+        .failed => s.slot.failed(.unreadable),
+        .done => |pixels| {
+            const t = &s.texture;
+            const format = readback.dxgiFromVulkan(t.format);
+            s.slot.done(&.{ .width = t.width, .height = t.height, .pitch = readback.rowBytes(format, t.width).?, .format = format, .native_format = t.format, .pixels = pixels });
+        },
+    };
 }
 
 pub fn init(frame: *const Frame) error{BackendFailed}!Vulkan {
@@ -709,7 +804,7 @@ pub fn drawStarted(self: *Vulkan) void {
     if (s.imgui and s.output.mode() != 0 and s.composite == null) hdr.drawFirst(State.bindHdrPipeline, s);
 }
 
-pub fn render(self: *Vulkan, frame: *const Frame, draw_data: *c.ImDrawData, captures: *capture.Captures) void {
+pub fn render(self: *Vulkan, frame: *const Frame, draw_data: *c.ImDrawData, captures: *capture.Captures, readbacks: *readback.Queue) void {
     const native = vulkan.fromFrame(frame) orelse return;
     const s = self.state;
     const swapchain = native.swapchain;
@@ -728,14 +823,18 @@ pub fn render(self: *Vulkan, frame: *const Frame, draw_data: *c.ImDrawData, capt
     for ([_]capture.Point{ .before, .after }) |point| {
         const copy = &s.copies[@backingInt(point)];
         if (!captures.want(point) or copy.busy) continue;
-        if (copy.prepare(s)) taking.insert(point) else captures.failed(point);
+        if (copy.prepareSwapchain(s)) taking.insert(point) else captures.failed(point);
     }
+    const reading = s.readTexture(readbacks);
+    // Fails it if this frame's submit doesn't happen
+    defer if (reading != null and !s.texture.busy) s.slot.failed(.unreadable);
 
     const cb = s.command_buffers[i];
     var begin = std.mem.zeroes(c.VkCommandBufferBeginInfo);
     begin.sType = c.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     begin.flags = c.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     if (!ok(f.vkBeginCommandBuffer(cb, &begin))) return;
+    if (reading) |r| s.recordTextureCopy(cb, r);
     if (taking.contains(.before)) s.recordCopy(cb, s.images[i], &s.copies[0], .before);
     var pass = std.mem.zeroes(c.VkRenderPassBeginInfo);
     pass.sType = c.VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
@@ -798,6 +897,10 @@ pub fn render(self: *Vulkan, frame: *const Frame, draw_data: *c.ImDrawData, capt
         copy.image_index = i;
         copy.color_space = frame.color_space;
         captures.started(point);
+    }
+    if (reading != null) {
+        s.texture.busy = true;
+        s.texture.image_index = i;
     }
 }
 

@@ -9,6 +9,7 @@ const tuft_window = @import("tuft_window");
 
 const c = @import("../root.zig").c;
 const capture = @import("../capture.zig");
+const readback = @import("../readback.zig");
 const log = std.log.scoped(.tuft_imgui);
 
 const opengl = gfx.opengl;
@@ -102,6 +103,42 @@ const State = struct {
         });
     }
 
+    /// The game's context is current, since ours shares nothing. Waits for the GPU.
+    fn readTexture(self: *State, readbacks: *readback.Queue) void {
+        const request = readbacks.next(.opengl) orelse return;
+        var slot: readback.Slot = .{ .request = request };
+        const gl = TextureGl.load() orelse return slot.failed(.unsupported);
+        const name = request.source.opengl;
+        const level: i32 = @intCast(@min(request.mip, 31));
+        // Only ours count after this
+        for (0..16) |_| if (gl.getError() == 0) break;
+        if (gl.isTexture(name) == 0) return slot.failed(.unsupported);
+
+        const saved: Saved = .take(gl);
+        defer saved.restore(gl);
+        gl.bindTexture(GL_TEXTURE_2D, name);
+        // Made for another target
+        if (gl.getError() != 0) return slot.failed(.unsupported);
+        const width: u32 = @intCast(@max(gl.levelParameter(level, GL_TEXTURE_WIDTH), 0));
+        const height: u32 = @intCast(@max(gl.levelParameter(level, GL_TEXTURE_HEIGHT), 0));
+        const internal: u32 = @bitCast(gl.levelParameter(level, GL_TEXTURE_INTERNAL_FORMAT));
+        const compressed = gl.levelParameter(level, GL_TEXTURE_COMPRESSED) != 0;
+        if (width == 0 or height == 0) return slot.failed(.unsupported);
+
+        const read: ReadAs = if (compressed) .{ .format = dxgiFromGlCompressed(internal) } else .of(internal);
+        if (read.format == 0 or (compressed and gl.getCompressedTexImage == null)) return slot.failed(.unsupported);
+        const pitch = readback.rowBytes(read.format, width).?;
+        const len = readback.size(read.format, width, height, pitch).?;
+        self.read.resize(std.heap.page_allocator, len) catch return slot.failed(.unreadable);
+        if (compressed) {
+            gl.getCompressedTexImage.?(GL_TEXTURE_2D, level, self.read.items.ptr);
+        } else {
+            gl.getTexImage(GL_TEXTURE_2D, level, GL_RGBA, read.gl_type, self.read.items.ptr);
+        }
+        if (gl.getError() != 0) return slot.failed(.unreadable);
+        slot.done(&.{ .width = width, .height = height, .pitch = pitch, .format = read.format, .native_format = internal, .pixels = self.read.items });
+    }
+
     /// Our context is current, else it's gone and took these along.
     fn dropCopies(self: *State) void {
         const gl = self.gl orelse return;
@@ -125,6 +162,122 @@ const GL_READ_ONLY = 0x88B8;
 const GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117;
 const GL_TIMEOUT_EXPIRED = 0x911B;
 const GL_WAIT_FAILED = 0x911D;
+
+const GL_TEXTURE_2D = 0x0DE1;
+const GL_TEXTURE_BINDING_2D = 0x8069;
+const GL_PIXEL_PACK_BUFFER_BINDING = 0x88ED;
+const GL_PACK_ROW_LENGTH = 0x0D02;
+const GL_PACK_SKIP_ROWS = 0x0D03;
+const GL_PACK_SKIP_PIXELS = 0x0D04;
+const GL_PACK_ALIGNMENT = 0x0D05;
+const GL_TEXTURE_WIDTH = 0x1000;
+const GL_TEXTURE_HEIGHT = 0x1001;
+const GL_TEXTURE_INTERNAL_FORMAT = 0x1003;
+const GL_TEXTURE_COMPRESSED = 0x86A1;
+
+/// For reading the game's textures, loaded with its context current.
+const TextureGl = struct {
+    getError: *const fn () callconv(.winapi) u32,
+    getIntegerv: *const fn (u32, *i32) callconv(.winapi) void,
+    isTexture: *const fn (u32) callconv(.winapi) u8,
+    bindTexture: *const fn (u32, u32) callconv(.winapi) void,
+    pixelStorei: *const fn (u32, i32) callconv(.winapi) void,
+    getTexLevelParameteriv: *const fn (u32, i32, u32, *i32) callconv(.winapi) void,
+    getTexImage: *const fn (u32, i32, u32, u32, ?*anyopaque) callconv(.winapi) void,
+    /// GL 1.3
+    getCompressedTexImage: ?*const fn (u32, i32, ?*anyopaque) callconv(.winapi) void,
+    /// GL 2.1, for pixel buffers the game left bound
+    bindBuffer: ?*const fn (u32, u32) callconv(.winapi) void,
+
+    fn load() ?TextureGl {
+        var gl: TextureGl = undefined;
+        const info = @typeInfo(TextureGl).@"struct";
+        inline for (info.field_names, info.field_types) |name, Field| {
+            const gl_name = std.fmt.comptimePrint("gl{c}{s}", .{ comptime std.ascii.toUpper(name[0]), name[1..] });
+            @field(gl, name) = switch (@typeInfo(Field)) {
+                .optional => |o| opengl.glProc(@typeInfo(o.child).pointer.child, gl_name),
+                else => opengl.glProc(@typeInfo(Field).pointer.child, gl_name) orelse return null,
+            };
+        }
+        return gl;
+    }
+
+    fn integer(self: TextureGl, name: u32) i32 {
+        var out: i32 = 0;
+        self.getIntegerv(name, &out);
+        return out;
+    }
+
+    fn levelParameter(self: TextureGl, level: i32, name: u32) i32 {
+        var out: i32 = 0;
+        self.getTexLevelParameteriv(GL_TEXTURE_2D, level, name, &out);
+        return out;
+    }
+};
+
+/// The game's GL state a texture read touches.
+const Saved = struct {
+    texture: i32,
+    pack_buffer: i32,
+    pack: [4]i32,
+
+    const pack_names = [_]u32{ GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS, GL_PACK_ALIGNMENT };
+
+    /// And sets it up for tightly packed reads into memory.
+    fn take(gl: TextureGl) Saved {
+        var saved: Saved = .{ .texture = gl.integer(GL_TEXTURE_BINDING_2D), .pack_buffer = 0, .pack = undefined };
+        for (pack_names, &saved.pack) |name, *value| value.* = gl.integer(name);
+        for (pack_names) |name| gl.pixelStorei(name, if (name == GL_PACK_ALIGNMENT) 1 else 0);
+        if (gl.bindBuffer) |bind| {
+            saved.pack_buffer = gl.integer(GL_PIXEL_PACK_BUFFER_BINDING);
+            bind(GL_PIXEL_PACK_BUFFER, 0);
+        }
+        return saved;
+    }
+
+    fn restore(self: Saved, gl: TextureGl) void {
+        gl.bindTexture(GL_TEXTURE_2D, @bitCast(self.texture));
+        for (pack_names, self.pack) |name, value| gl.pixelStorei(name, value);
+        if (gl.bindBuffer) |bind| bind(GL_PIXEL_PACK_BUFFER, @bitCast(self.pack_buffer));
+    }
+};
+
+/// What an uncompressed texture's read as: halves for float ones, else 8-bit.
+const ReadAs = struct {
+    format: u32,
+    gl_type: u32 = GL_UNSIGNED_BYTE,
+
+    fn of(internal: u32) ReadAs {
+        return switch (internal) {
+            // RGBA, RGB, R and RG 16 and 32 bit floats, R11G11B10 and RGB9E5
+            0x881A, 0x881B, 0x8814, 0x8815, 0x822D, 0x822E, 0x822F, 0x8230, 0x8C3A, 0x8C3D => .{ .format = 10, .gl_type = GL_HALF_FLOAT },
+            // sRGB
+            0x8C41, 0x8C43 => .{ .format = 29 },
+            else => .{ .format = 28 },
+        };
+    }
+};
+
+/// 0 for ones DXGI has nothing for.
+fn dxgiFromGlCompressed(internal: u32) u32 {
+    return switch (internal) {
+        0x83F0, 0x83F1 => 71,
+        0x8C4C, 0x8C4D => 72,
+        0x83F2 => 74,
+        0x8C4E => 75,
+        0x83F3 => 77,
+        0x8C4F => 78,
+        0x8DBB => 80,
+        0x8DBC => 81,
+        0x8DBD => 83,
+        0x8DBE => 84,
+        0x8E8F => 95,
+        0x8E8E => 96,
+        0x8E8C => 98,
+        0x8E8D => 99,
+        else => 0,
+    };
+}
 
 /// What a read asks GL for, by what the window holds.
 const Pixels = struct {
@@ -251,13 +404,18 @@ pub fn beginFrame(self: *OpenGl, frame: *const Frame) bool {
 
 pub fn drawStarted(_: *OpenGl) void {}
 
-pub fn render(self: *OpenGl, frame: *const Frame, draw_data: *c.ImDrawData, captures: *capture.Captures) void {
+pub fn render(self: *OpenGl, frame: *const Frame, draw_data: *c.ImDrawData, captures: *capture.Captures, readbacks: *readback.Queue) void {
     const s = self.state;
+    s.readTexture(readbacks);
     const before = opengl.Current.swap(s.dc, s.context) orelse return;
     defer before.restore();
     s.copyAt(frame, .before, captures);
     c.cImGui_ImplOpenGL2_RenderDrawData(draw_data);
     s.copyAt(frame, .after, captures);
+}
+
+pub fn readingTexture(_: *const OpenGl) bool {
+    return false;
 }
 
 pub fn poll(self: *OpenGl, frame: *const Frame, captures: *capture.Captures) void {

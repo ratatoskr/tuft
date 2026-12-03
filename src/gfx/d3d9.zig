@@ -116,6 +116,13 @@ pub const Device = opaque {
     }
 
     /// Comes back with a ref.
+    pub fn createTexture(self: *Device, width: u32, height: u32, levels: u32, usage: u32, format: u32, pool: u32) ?*Texture {
+        var out: ?*Texture = null;
+        const hr = method(self, 23, fn (*Device, u32, u32, u32, u32, u32, u32, *?*Texture, ?*anyopaque) callconv(.winapi) HRESULT)(self, width, height, levels, usage, format, pool, &out, null);
+        return if (com.succeeded(hr)) out else null;
+    }
+
+    /// Comes back with a ref.
     pub fn createRenderTarget(self: *Device, width: u32, height: u32, format: u32) ?*Surface {
         var out: ?*Surface = null;
         const hr = method(self, 28, fn (*Device, u32, u32, u32, u32, u32, i32, *?*Surface, ?*anyopaque) callconv(.winapi) HRESULT)(self, width, height, format, 0, 0, 0, &out, null);
@@ -179,7 +186,11 @@ pub const SwapChain = opaque {
     }
 };
 
+pub const POOL_DEFAULT: u32 = 0;
+pub const POOL_MANAGED: u32 = 1;
 pub const POOL_SYSTEMMEM: u32 = 2;
+pub const USAGE_RENDERTARGET: u32 = 1;
+pub const RTYPE_TEXTURE: u32 = 3;
 const TEXF_NONE: u32 = 0;
 pub const LOCK_READONLY: u32 = 0x10;
 
@@ -214,6 +225,24 @@ pub const Surface = opaque {
 
     pub fn unlockRect(self: *Surface) void {
         _ = method(self, 14, fn (*Surface) callconv(.winapi) HRESULT)(self);
+    }
+};
+
+/// `IDirect3DTexture9`.
+pub const Texture = opaque {
+    pub fn getType(self: *Texture) u32 {
+        return method(self, 10, fn (*Texture) callconv(.winapi) u32)(self);
+    }
+
+    pub fn getLevelCount(self: *Texture) u32 {
+        return method(self, 13, fn (*Texture) callconv(.winapi) u32)(self);
+    }
+
+    /// Comes back with a ref.
+    pub fn getSurfaceLevel(self: *Texture, level: u32) ?*Surface {
+        var out: ?*Surface = null;
+        const hr = method(self, 18, fn (*Texture, u32, *?*Surface) callconv(.winapi) HRESULT)(self, level, &out);
+        return if (com.succeeded(hr)) out else null;
     }
 };
 

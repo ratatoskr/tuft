@@ -168,9 +168,10 @@ pub const Device = opaque {
     }
 
     /// For subresource 0. Returns the total size.
-    pub fn copyableFootprint(self: *Device, desc: *const ResourceDesc, out: *PlacedFootprint) u64 {
+    /// For one subresource, at the start of a buffer.
+    pub fn copyableFootprint(self: *Device, desc: *const ResourceDesc, subresource: u32, out: *PlacedFootprint) u64 {
         var total: u64 = 0;
-        method(self, 38, fn (*Device, *const ResourceDesc, u32, u32, u64, *PlacedFootprint, ?*u32, ?*u64, *u64) callconv(.winapi) void)(self, desc, 0, 1, 0, out, null, null, &total);
+        method(self, 38, fn (*Device, *const ResourceDesc, u32, u32, u64, *PlacedFootprint, ?*u32, ?*u64, *u64) callconv(.winapi) void)(self, desc, subresource, 1, 0, out, null, null, &total);
         return total;
     }
 

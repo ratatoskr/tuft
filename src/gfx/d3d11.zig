@@ -61,7 +61,21 @@ pub const MappedSubresource = extern struct {
     depth_pitch: u32 = 0,
 };
 
+/// One per subresource, mips first.
+pub const SubresourceData = extern struct {
+    data: *const anyopaque,
+    row_pitch: u32,
+    slice_pitch: u32 = 0,
+};
+
 pub const Device = opaque {
+    /// Filled from `initial`, one per subresource. Caller owns the ref.
+    pub fn createTexture2DWith(self: *Device, desc: *const Texture2DDesc, initial: [*]const SubresourceData) ?*anyopaque {
+        var out: ?*anyopaque = null;
+        const hr = method(self, 5, fn (*Device, *const Texture2DDesc, [*]const SubresourceData, *?*anyopaque) callconv(.winapi) HRESULT)(self, desc, initial, &out);
+        return if (com.succeeded(hr)) out else null;
+    }
+
     /// Contents undefined. Caller owns the ref.
     pub fn createTexture2D(self: *Device, desc: *const Texture2DDesc) ?*anyopaque {
         var out: ?*anyopaque = null;
@@ -99,6 +113,11 @@ pub const DeviceContext = opaque {
 
     pub fn unmap(self: *DeviceContext, resource: *anyopaque) void {
         method(self, 15, fn (*DeviceContext, *anyopaque, u32) callconv(.winapi) void)(self, resource, 0);
+    }
+
+    /// `src`'s subresource into `dest`'s first, at its corner.
+    pub fn copySubresourceRegion(self: *DeviceContext, dest: *anyopaque, src: *anyopaque, subresource: u32) void {
+        method(self, 46, fn (*DeviceContext, *anyopaque, u32, u32, u32, u32, *anyopaque, u32, ?*const anyopaque) callconv(.winapi) void)(self, dest, 0, 0, 0, 0, src, subresource, null);
     }
 
     pub fn copyResource(self: *DeviceContext, dest: *anyopaque, src: *anyopaque) void {

@@ -12,6 +12,7 @@ const ui = @import("tuft_ui");
 const c = @import("root.zig").c;
 const Renderer = @import("Renderer.zig");
 const capture = @import("capture.zig");
+const readback = @import("readback.zig");
 const Win32 = @import("Win32.zig");
 
 const log = std.log.scoped(.tuft_imgui);
@@ -46,6 +47,7 @@ platform: ?*Win32 = null,
 /// The game's, as of the last frame.
 game_window: ?tuft_window.Handle = null,
 captures: capture.Captures = .{},
+readbacks: readback.Queue = .{},
 /// Drawn over everything at the end of each frame. Push from any thread. Needs tuft_ui bound.
 toasts: ui.Toasts = .{},
 
@@ -58,10 +60,16 @@ pub fn requestCapture(self: *Host, point: capture.Point) void {
     self.captures.wanted.insert(point);
 }
 
+/// Copies a texture of the game's back. Any thread; the result comes on the render thread.
+pub fn readTexture(self: *Host, request: readback.Request) void {
+    self.readbacks.push(request);
+}
+
 /// Outside windows go first, while the renderer can still free their swap chains.
 pub fn deinit(self: *Host) void {
     self.toasts.deinit();
     self.stopIme();
+    self.readbacks.drop();
     const context = self.context orelse return;
     c.ImGui_SetCurrentContext(context);
     if (self.renderer) |*r| {
@@ -132,7 +140,7 @@ pub fn endFrame(self: *Host, frame: *const gfx.Frame) void {
     const renderer = &self.renderer.?;
     if (ui.isBound()) self.toasts.draw(.{});
     c.ImGui_Render();
-    renderer.render(frame, c.ImGui_GetDrawData(), &self.captures);
+    renderer.render(frame, c.ImGui_GetDrawData(), &self.captures, &self.readbacks);
     if (self.platform) |p| {
         p.endFrame();
         renderer.renderPlatformWindows(frame);

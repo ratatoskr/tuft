@@ -8,6 +8,8 @@ pub const Renderer = @import("Renderer.zig");
 pub const Win32 = @import("Win32.zig");
 pub const Host = @import("Host.zig");
 pub const capture = @import("capture.zig");
+/// Game textures copied back to the CPU.
+pub const readback = @import("readback.zig");
 pub const AppWindow = @import("AppWindow.zig");
 /// Images to draw, in any context.
 pub const Texture = @import("Texture.zig");
@@ -268,6 +270,7 @@ test {
     std.testing.refAllDecls(Win32);
     std.testing.refAllDecls(Host);
     _ = capture;
+    _ = readback;
     _ = AppWindow;
     _ = Texture;
     std.testing.refAllDecls(Renderer);
