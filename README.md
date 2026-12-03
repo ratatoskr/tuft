@@ -47,6 +47,6 @@ Want to help? See [CONTRIBUTING.md](https://github.com/ratatoskr/.github/blob/ma
 
 Copyright (c) 2026 Asgard. Tuft is under the GNU Affero General Public License v3.0, see [LICENSE](LICENSE). Anything built on it that you share is under the AGPL too.
 
-Want to build something closed-source or commercial on Tuft? Ask about a commercial license at https://docs.wraith.io/commercial.
+Want to build something closed-source or commercial on Tuft? Ask about a commercial license at https://wraith.io/docs/about/commercial/.
 
 Third-party notices in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
