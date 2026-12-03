@@ -8,12 +8,13 @@ tuft includes code from these projects. Thanks to everyone who works on them.
 | [dear_bindings](https://github.com/dearimgui/dear_bindings) | MIT | C bindings for Dear ImGui |
 | [ImGuizmo](https://github.com/CedricGuillemet/ImGuizmo) | MIT | gizmo, sequencer, graph and vector editor widgets |
 | [ImPlot](https://github.com/epezent/implot) | MIT | charts and plots |
-| [stb_image and stb_image_write](https://github.com/nothings/stb) | Public domain OR MIT (used under MIT) | loading images and saving screenshots as PNG |
+| [stb_image and stb_image_write](https://github.com/nothings/stb) | Public domain OR MIT (used under MIT) | loading images and saving screenshots as PNG, through texzel |
 | [Zydis](https://github.com/zyantific/zydis) | MIT | x86/x64 disassembler |
 | [Zycore](https://github.com/zyantific/zycore-c) | MIT | support library for Zydis |
 | [Zig](https://ziglang.org) | MIT | its standard library is compiled into every binary |
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | Apache-2.0 OR MIT (used under MIT) | only used by tests, not shipped |
 | [salamander](https://github.com/ratatoskr/salamander) | MIT | runtime calls, trait objects and owners under the hooks and events, and `.sal` schemas for game types |
+| [texzel](https://github.com/asgardkat/texzel) | MIT | image files: PNG and the rest through stb, and EXR |
 
 ## Dear ImGui
 
@@ -264,6 +265,34 @@ https://github.com/ratatoskr/salamander
 MIT License
 
 Copyright (c) 2026 Asgard
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## texzel
+
+https://github.com/asgardkat/texzel
+
+```text
+MIT License
+
+Copyright (c) 2025 Asgard & Texzel contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

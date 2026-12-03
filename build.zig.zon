@@ -17,6 +17,10 @@
             .url = "git+https://github.com/ratatoskr/salamander.git#4da2cd666b37a1559a62c849c17594da4cf05322",
             .hash = "salamander-0.0.1-6ZeDNrVwGQAdXU68WadNXaCTROsavVBnma79TXC5yACj",
         },
+        .texzel = .{
+            .url = "git+https://github.com/asgardkat/texzel#5d1ff29b2b7248c6a12b5c05d3b660940268fff3",
+            .hash = "texzel-0.0.0-3wtYWCcoWwEidPjVMScPFISeG4NsUCKOFxRrcAikSgYL",
+        },
         .vulkan_headers = .{
             .url = "git+https://github.com/KhronosGroup/Vulkan-Headers?ref=v1.4.369#d277a0a3cda9c682708c93279f0c72cd6b0ae3f3",
             .hash = "N-V-__8AAB5MiwIHZ-xzOzH98dswZMouQWfEZ1cimKD-hmEt",
@@ -44,10 +48,6 @@
         .zycore = .{
             .url = "git+https://github.com/zyantific/zycore-c#c1fa01cea7fd457dcec468104d477c8b0ca675f7",
             .hash = "N-V-__8AAKTLBwDJqBaCpfJE7euS8iny9atzzOG_8eyyObPP",
-        },
-        .stb = .{
-            .url = "git+https://github.com/nothings/stb#6b5799bae8a1fe3792691ef4b72ae26434c3e799",
-            .hash = "N-V-__8AAMNjVQBtQqFTqLXf4ajZ6COgMe1AG_STJHG4jkdj",
         },
     },
 }

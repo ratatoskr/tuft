@@ -236,9 +236,10 @@ pub fn build(b: *std.Build) void {
     imgui_mod.linkLibrary(imgui.library(b, target, optimize, vulkan_headers));
 
     // Plain CPU work on libc, so plugins can have it without ImGui
-    const image_mod = ctx.addModule("image", &.{});
-    image_mod.addIncludePath(b.dependency("stb", .{}).path(""));
-    image_mod.addCSourceFile(.{ .file = b.path("src/image/stb.c"), .flags = &.{"-std=c99"} });
+    const texzel = b.dependency("texzel", .{ .target = target, .optimize = optimize, .stb = true });
+    _ = ctx.addModule("image", &.{
+        .{ .name = "texzel", .module = texzel.module("texzel") },
+    });
 
     const devtools = ctx.addModule("devtools", &.{
         .{ .name = "tuft_ui", .module = ui_mod },

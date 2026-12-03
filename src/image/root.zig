@@ -1,10 +1,14 @@
 //! CPU RGBA8 images: decodes PNG, JPEG, BMP, TGA and GIF, converts captures, encodes PNG and EXR.
-//! Slow, so keep it off the render thread. Needs only libc, so plugins can use it.
+//! Slow, so keep it off the render thread. Needs only libc, so plugins can use it. Files go through texzel.
 
 const std = @import("std");
+const texzel = @import("texzel");
+const RGBA8U = texzel.pixel_formats.RGBA8U;
 
-/// An HDR frame as an EXR file, see `exr.zig`. Free it with the allocator given.
-pub const encodeExr = @import("exr.zig").encode;
+comptime {
+    // So `Image.pixels` can be texzel's pixels as bytes, and back
+    std.debug.assert(@sizeOf(RGBA8U) == 4 and @alignOf(RGBA8U) == 1);
+}
 
 /// RGBA, 4 bytes a pixel, rows packed with the top one first.
 pub const Image = struct {
@@ -67,26 +71,13 @@ pub const ColorSpace = enum(u8) {
 
 /// Any thread.
 pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) Error!Image {
-    if (bytes.len == 0 or bytes.len > std.math.maxInt(c_int)) return error.InvalidImage;
-    var gpa_ = gpa;
-    const hooks: Hooks = .of(&gpa_);
-
-    var width: c_int = 0;
-    var height: c_int = 0;
-    if (tuft_image_info(&hooks, bytes.ptr, @intCast(bytes.len), &width, &height) == 0) return error.InvalidImage;
-    if (width <= 0 or height <= 0) return error.InvalidImage;
-    if (width > max_side or height > max_side) return error.TooBig;
-    var failure: ?[*:0]const u8 = null;
-    const decoded = tuft_image_decode(&hooks, bytes.ptr, @intCast(bytes.len), &width, &height, &failure) orelse {
-        const reason = std.mem.span(failure orelse "");
-        return if (std.mem.eql(u8, reason, "outofmem")) error.OutOfMemory else error.InvalidImage;
-    };
-    defer tuft_image_release(&hooks, decoded);
-    const len = @as(usize, @intCast(width)) * @as(usize, @intCast(height)) * 4;
+    const decoded = try texzel.readFile(gpa, RGBA8U, bytes, .{ .max_side = max_side });
+    // Keeps texzel's pixels, dropping just its wrapper
+    defer gpa.destroy(decoded);
     return .{
-        .width = @intCast(width),
-        .height = @intCast(height),
-        .pixels = try gpa.dupe(u8, decoded[0..len]),
+        .width = decoded.dimensions.width,
+        .height = decoded.dimensions.height,
+        .pixels = std.mem.sliceAsBytes(decoded.data),
     };
 }
 
@@ -256,30 +247,41 @@ pub fn encodePng(gpa: std.mem.Allocator, image: Image) Error![]u8 {
         return error.InvalidImage;
     const count = std.math.mul(usize, image.width, image.height) catch return error.InvalidImage;
     const bytes = std.math.mul(usize, count, 4) catch return error.InvalidImage;
-    if (image.pixels.len != bytes or bytes > std.math.maxInt(i32) - image.height) return error.InvalidImage;
-    var gpa_ = gpa;
-    const hooks: Hooks = .of(&gpa_);
-
-    var out: Output = .{ .gpa = gpa };
-    const stride: c_int = @intCast(image.width * 4);
-    if (tuft_image_png(&hooks, Output.write, &out, @intCast(image.width), @intCast(image.height), image.pixels.ptr, stride) == 0 or out.bytes == null) {
-        if (out.bytes) |b| gpa.free(b);
-        return error.OutOfMemory;
-    }
-    return out.bytes.?;
+    if (image.pixels.len != bytes) return error.InvalidImage;
+    // A view of the pixels, not a copy
+    const view: texzel.core.RawImageData(RGBA8U) = .{
+        .allocator = gpa,
+        .dimensions = .{ .width = image.width, .height = image.height },
+        .data = std.mem.bytesAsSlice(RGBA8U, image.pixels),
+    };
+    return texzel.writeFile(gpa, .png, RGBA8U, &view, .{}) catch |err| switch (err) {
+        error.UnsupportedFormat => error.InvalidImage,
+        else => |e| e,
+    };
 }
 
-const Output = struct {
-    gpa: std.mem.Allocator,
-    bytes: ?[]u8 = null,
+/// An HDR frame as an EXR file of half floats, clamped to what a half can hold. Free it with `gpa`.
+pub fn encodeExr(gpa: std.mem.Allocator, linear: Linear) Error![]u8 {
+    const count = std.math.mul(usize, linear.width, linear.height) catch return error.InvalidImage;
+    if (count == 0 or linear.pixels.len != count) return error.InvalidImage;
+    // A view of the pixels, written as halves without a copy first
+    const view: texzel.core.RawImageData(LinearPixel) = .{
+        .allocator = gpa,
+        .dimensions = .{ .width = linear.width, .height = linear.height },
+        .data = @ptrCast(linear.pixels),
+    };
+    return texzel.writeFile(gpa, .exr, LinearPixel, &view, .{}) catch |err| switch (err) {
+        error.UnsupportedFormat, error.TooBig => error.InvalidImage,
+        else => |e| e,
+    };
+}
 
-    fn write(context: ?*anyopaque, data: ?*anyopaque, size: c_int) callconv(.c) void {
-        const self: *Output = @ptrCast(@alignCast(context.?));
-        if (self.bytes != null or size <= 0) return;
-        const from: [*]const u8 = @ptrCast(data orelse return);
-        self.bytes = self.gpa.dupe(u8, from[0..@intCast(size)]) catch null;
-    }
-};
+/// `Linear`'s pixels as texzel sees them.
+const LinearPixel = extern struct { r: f32, g: f32, b: f32 };
+
+comptime {
+    std.debug.assert(@sizeOf(LinearPixel) == @sizeOf([3]f32));
+}
 
 fn formatOf(value: anytype) Format {
     const T = @TypeOf(value);
@@ -321,68 +323,6 @@ fn pqNits(c: f32) f32 {
     const p = std.math.pow(f32, std.math.clamp(c, 0, 1), 1.0 / 78.84375);
     return 10000 * std.math.pow(f32, @max(p - 0.8359375, 0) / (18.8515625 - 18.6875 * p), 1.0 / 0.1593017578125);
 }
-
-/// stb.c's allocator and asserts. `context` is a `*std.mem.Allocator`.
-const Hooks = extern struct {
-    context: *anyopaque,
-    alloc: *const fn (context: *anyopaque, size: usize) callconv(.c) ?*anyopaque = allocBlock,
-    realloc: *const fn (context: *anyopaque, ptr: ?*anyopaque, size: usize) callconv(.c) ?*anyopaque = reallocBlock,
-    free: *const fn (context: *anyopaque, ptr: ?*anyopaque) callconv(.c) void = freeBlock,
-    assert_failed: *const fn (expr: [*:0]const u8) callconv(.c) void = assertFailed,
-
-    fn of(gpa: *std.mem.Allocator) Hooks {
-        return .{ .context = gpa };
-    }
-
-    /// Each block remembers its size just before what stb gets.
-    const header = 16;
-
-    fn allocatorOf(context: *anyopaque) *std.mem.Allocator {
-        return @ptrCast(@alignCast(context));
-    }
-
-    fn blockOf(ptr: *anyopaque) []align(header) u8 {
-        const base: [*]align(header) u8 = @alignCast(@as([*]u8, @ptrCast(ptr)) - header);
-        const total = std.mem.bytesToValue(usize, base[0..@sizeOf(usize)]);
-        return base[0..total];
-    }
-
-    fn allocBlock(context: *anyopaque, size: usize) callconv(.c) ?*anyopaque {
-        const total = std.math.add(usize, size, header) catch return null;
-        const block = allocatorOf(context).alignedAlloc(u8, .fromByteUnits(header), total) catch return null;
-        block[0..@sizeOf(usize)].* = std.mem.toBytes(total);
-        return block.ptr + header;
-    }
-
-    fn reallocBlock(context: *anyopaque, ptr: ?*anyopaque, size: usize) callconv(.c) ?*anyopaque {
-        const old = ptr orelse return allocBlock(context, size);
-        const total = std.math.add(usize, size, header) catch return null;
-        const block = allocatorOf(context).realloc(blockOf(old), total) catch return null;
-        block[0..@sizeOf(usize)].* = std.mem.toBytes(total);
-        return block.ptr + header;
-    }
-
-    fn freeBlock(context: *anyopaque, ptr: ?*anyopaque) callconv(.c) void {
-        allocatorOf(context).free(blockOf(ptr orelse return));
-    }
-
-    fn assertFailed(expr: [*:0]const u8) callconv(.c) void {
-        std.debug.panic("stb assertion failed: {s}", .{expr});
-    }
-};
-
-extern fn tuft_image_info(hooks: *const Hooks, bytes: [*]const u8, len: c_int, width: *c_int, height: *c_int) c_int;
-extern fn tuft_image_decode(hooks: *const Hooks, bytes: [*]const u8, len: c_int, width: *c_int, height: *c_int, failure: *?[*:0]const u8) ?[*]u8;
-extern fn tuft_image_release(hooks: *const Hooks, pixels: ?*anyopaque) void;
-extern fn tuft_image_png(
-    hooks: *const Hooks,
-    write: *const fn (context: ?*anyopaque, data: ?*anyopaque, size: c_int) callconv(.c) void,
-    context: ?*anyopaque,
-    width: c_int,
-    height: c_int,
-    rgba: [*]const u8,
-    stride: c_int,
-) c_int;
 
 const tests = struct {
     const testing = std.testing;
@@ -500,6 +440,17 @@ const tests = struct {
         try testing.expectError(error.InvalidExposure, linear.sdr(testing.allocator, .{}));
     }
 
+    test "exr clamps to halves and checks sizes" {
+        var pixels = [_][3]f32{ .{ 1e6, -1e6, 0.5 }, .{ 0, 0, 0 } };
+        const exr = try encodeExr(testing.allocator, .{ .width = 2, .height = 1, .pixels = &pixels, .hdr = true });
+        defer testing.allocator.free(exr);
+        const back = try texzel.readFile(testing.allocator, texzel.pixel_formats.RGB16F, exr, .{});
+        defer back.deinit();
+        try testing.expectEqual(texzel.pixel_formats.RGB16F{ .r = 65504, .g = -65504, .b = 0.5 }, back.data[0]);
+        try testing.expectError(error.InvalidImage, encodeExr(testing.allocator, .{ .width = 2, .height = 2, .pixels = &pixels }));
+        try testing.expectError(error.InvalidImage, encodeExr(testing.allocator, .{ .width = 0, .height = 1, .pixels = &.{} }));
+    }
+
     test "bad capture input is rejected before reading pixels" {
         var bytes: [8]u8 = @splat(0);
         try testing.expectError(error.UnsupportedFormat, linearFromCapture(testing.allocator, Capture{ .width = 1, .height = 1, .pitch = 4, .format = .unknown, .pixels = &bytes }));
@@ -512,5 +463,4 @@ const tests = struct {
 
 test {
     _ = tests;
-    _ = @import("exr.zig");
 }
