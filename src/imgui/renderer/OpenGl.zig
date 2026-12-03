@@ -122,8 +122,10 @@ const State = struct {
         const width: u32 = @intCast(@max(gl.levelParameter(level, GL_TEXTURE_WIDTH), 0));
         const height: u32 = @intCast(@max(gl.levelParameter(level, GL_TEXTURE_HEIGHT), 0));
         const internal: u32 = @bitCast(gl.levelParameter(level, GL_TEXTURE_INTERNAL_FORMAT));
-        const compressed = gl.levelParameter(level, GL_TEXTURE_COMPRESSED) != 0;
-        if (width == 0 or height == 0) return slot.failed(.unsupported);
+        if (gl.getError() != 0 or width == 0 or height == 0) return slot.failed(.unsupported);
+        // GL 1.3's, so older ones, like Windows' own 1.1, say it's a bad enum
+        const compressed = gl.levelParameter(level, GL_TEXTURE_COMPRESSED) != 0 and gl.getError() == 0;
+        for (0..16) |_| if (gl.getError() == 0) break;
 
         const read: ReadAs = if (compressed) .{ .format = dxgiFromGlCompressed(internal) } else .of(internal);
         if (read.format == 0 or (compressed and gl.getCompressedTexImage == null)) return slot.failed(.unsupported);
