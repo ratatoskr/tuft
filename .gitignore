@@ -3,6 +3,9 @@
 /zig-out/
 /zig-pkg/
 
+# .NET (bin/ holds the committed CoreCLR helpers)
+obj/
+
 # General
 *.temp
 *.cache
