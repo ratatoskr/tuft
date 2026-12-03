@@ -915,6 +915,7 @@ pub extern "version" fn VerQueryValueW(pBlock: *const anyopaque, lpSubBlock: [*:
 
 pub const WNDENUMPROC = fn (hWnd: HWND, lParam: isize) callconv(.winapi) BOOL;
 pub extern "user32" fn EnumWindows(lpEnumFunc: *const WNDENUMPROC, lParam: isize) callconv(.winapi) BOOL;
+pub extern "user32" fn EnumThreadWindows(dwThreadId: u32, lpfn: *const WNDENUMPROC, lParam: isize) callconv(.winapi) BOOL;
 pub extern "user32" fn IsWindowVisible(hWnd: HWND) callconv(.winapi) BOOL;
 pub extern "user32" fn GetWindow(hWnd: HWND, uCmd: u32) callconv(.winapi) ?HWND;
 pub const GW_OWNER: u32 = 4;

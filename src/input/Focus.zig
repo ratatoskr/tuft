@@ -38,6 +38,10 @@ owns: Owns,
 subscriptions: tuft_event.Scope,
 /// Going by the messages we let through.
 game_active: std.atomic.Value(bool) = .init(true),
+/// Deactivations held back, with no foreground window, till `WM_ACTIVATEAPP` names the thread. Game's thread.
+held: struct { nc: bool = false, activate: bool = false } = .{},
+/// The last deactivation went to ours, for a `WM_KILLFOCUS` that names no window.
+to_ours: bool = false,
 get_foreground_window: ?*hook.TypedHook(WindowFn) = null,
 get_active_window: ?*hook.TypedHook(WindowFn) = null,
 get_focus: ?*hook.TypedHook(WindowFn) = null,
@@ -73,8 +77,12 @@ pub fn ourWindowActivated(self: *Focus) void {
     _ = tuft_window.post(game, WM_ACTIVATEAPP, 1, 0);
 }
 
+/// Tests set it to stand for no foreground window, as while Windows switches.
+var no_foreground_for_tests = false;
+
 /// The real foreground window, not what our hook tells the game.
 fn foreground(self: *const Focus) ?win.HWND {
+    if (@import("builtin").is_test and no_foreground_for_tests) return null;
     if (self.get_foreground_window) |h| return h.original()();
     return win.GetForegroundWindow();
 }
@@ -83,18 +91,79 @@ fn onMessage(self: *Focus, m: *const Window.Message) ?isize {
     const raw = m.raw;
     switch (raw.msg) {
         WM_ACTIVATEAPP => {
-            if (raw.wparam == 0 and self.owns.has(self.foreground())) return 0;
-            self.game_active.store(raw.wparam != 0, .release);
+            if (raw.wparam != 0) {
+                self.held = .{};
+                self.game_active.store(true, .release);
+                return null;
+            }
+            // lParam is the thread being activated, there even with no foreground window
+            const fg = self.foreground();
+            self.to_ours = if (fg) |w| self.owns.has(w) else self.ownsThread(@truncate(@as(usize, @bitCast(raw.lparam))));
+            if (self.to_ours) {
+                self.held = .{};
+                return 0;
+            }
+            self.replayHeld();
+            self.game_active.store(false, .release);
         },
-        // lParam is the window being activated
-        WM_ACTIVATE => if (raw.wparam & 0xFFFF == WA_INACTIVE and self.owns.has(@ptrFromInt(@as(usize, @bitCast(raw.lparam))))) return 0,
+        // lParam is the window being activated, or null when it's another thread's, like our windows
+        WM_ACTIVATE => if (raw.wparam & 0xFFFF == WA_INACTIVE) {
+            const target = self.orForeground(@as(usize, @bitCast(raw.lparam))) orelse {
+                self.held.activate = true;
+                return 0;
+            };
+            if (self.owns.has(target)) return 0;
+        } else {
+            self.held = .{};
+        },
         // True lets the deactivation happen, but the game doesn't repaint as inactive
-        WM_NCACTIVATE => if (raw.wparam == 0 and self.owns.has(self.foreground())) return 1,
-        // wParam is the window getting the focus
-        WM_KILLFOCUS => if (self.owns.has(@ptrFromInt(raw.wparam))) return 0,
+        WM_NCACTIVATE => if (raw.wparam == 0) {
+            const fg = self.foreground() orelse {
+                self.held.nc = true;
+                return 1;
+            };
+            if (self.owns.has(fg)) return 1;
+        },
+        // wParam is the window getting the focus, or null the same way
+        WM_KILLFOCUS => {
+            const target = self.orForeground(raw.wparam) orelse return if (self.to_ours) 0 else null;
+            if (self.owns.has(target)) return 0;
+        },
         else => {},
     }
     return null;
+}
+
+/// Sends the game what was held back, in order, since it wasn't ours taking over.
+fn replayHeld(self: *Focus) void {
+    const held = self.held;
+    self.held = .{};
+    if (held.nc) _ = self.window.callOriginal(WM_NCACTIVATE, 0, 0);
+    if (held.activate) _ = self.window.callOriginal(WM_ACTIVATE, WA_INACTIVE, 0);
+}
+
+/// Whether a thread has a window of ours, for a message that only names the thread.
+fn ownsThread(self: *const Focus, thread: u32) bool {
+    if (thread == 0) return false;
+    const Search = struct {
+        focus: *const Focus,
+        found: bool = false,
+
+        fn visit(hwnd: win.HWND, param: isize) callconv(.winapi) win.BOOL {
+            const s: *@This() = @ptrFromInt(@as(usize, @bitCast(param)));
+            if (!s.focus.owns.has(hwnd)) return .TRUE;
+            s.found = true;
+            return .FALSE;
+        }
+    };
+    var search: Search = .{ .focus = self };
+    _ = win.EnumThreadWindows(thread, Search.visit, @bitCast(@intFromPtr(&search)));
+    return search.found;
+}
+
+/// The window a message names, or the real foreground one if it names none.
+fn orForeground(self: *const Focus, window: usize) ?win.HWND {
+    return if (window != 0) @ptrFromInt(window) else self.foreground();
 }
 
 fn mapped(self: *Focus, real: ?win.HWND) ?win.HWND {
@@ -161,6 +230,49 @@ const tests = struct {
         _ = rig.send(WM_KILLFOCUS, @intFromPtr(other), 0);
         try testing.expectEqual(1, Rig.game.count(WM_ACTIVATE));
         try testing.expectEqual(1, Rig.game.count(WM_KILLFOCUS));
+
+        // No window named, as for one on another thread, goes by the foreground one, which isn't ours
+        _ = rig.send(WM_ACTIVATE, WA_INACTIVE, 0);
+        _ = rig.send(WM_KILLFOCUS, 0, 0);
+        try testing.expectEqual(2, Rig.game.count(WM_ACTIVATE));
+        try testing.expectEqual(2, Rig.game.count(WM_KILLFOCUS));
+    }
+
+    test "holds deactivation till its thread is known" {
+        var rig: Rig = undefined;
+        try rig.init();
+        defer rig.deinit();
+        var other: OtherThread = .{};
+        try other.start();
+        defer other.stop();
+        Ours.window = other.hwnd.?;
+        const focus = try Focus.create(testing.allocator, rig.window, .{ .ctx = null, .func = Ours.owns });
+        defer focus.destroy();
+        no_foreground_for_tests = true;
+        defer no_foreground_for_tests = false;
+
+        // Our thread's taking over, so all of it stays hidden
+        const ours_thread: isize = @intCast(tuft_window.threadOf(other.hwnd.?));
+        try testing.expectEqual(1, rig.send(WM_NCACTIVATE, 0, 0));
+        _ = rig.send(WM_ACTIVATE, WA_INACTIVE, 0);
+        _ = rig.send(WM_ACTIVATEAPP, 0, ours_thread);
+        _ = rig.send(WM_KILLFOCUS, 0, 0);
+        try testing.expectEqual(0, Rig.game.count(WM_NCACTIVATE));
+        try testing.expectEqual(0, Rig.game.count(WM_ACTIVATE));
+        try testing.expectEqual(0, Rig.game.count(WM_ACTIVATEAPP));
+        try testing.expectEqual(0, Rig.game.count(WM_KILLFOCUS));
+
+        // Someone else's, so the game gets it all, in order
+        _ = rig.send(WM_NCACTIVATE, 0, 0);
+        _ = rig.send(WM_ACTIVATE, WA_INACTIVE, 0);
+        try testing.expectEqual(0, Rig.game.count(WM_ACTIVATE));
+        _ = rig.send(WM_ACTIVATEAPP, 0, 1);
+        _ = rig.send(WM_KILLFOCUS, 0, 0);
+        try testing.expectEqual(1, Rig.game.count(WM_NCACTIVATE));
+        try testing.expectEqual(1, Rig.game.count(WM_ACTIVATE));
+        try testing.expectEqual(1, Rig.game.count(WM_ACTIVATEAPP));
+        try testing.expectEqual(1, Rig.game.count(WM_KILLFOCUS));
+        try testing.expect(!focus.game_active.load(.acquire));
     }
 
     test "polling sees game window" {
