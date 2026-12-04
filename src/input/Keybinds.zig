@@ -108,7 +108,7 @@ pub const Binding = struct {
         switch (trigger.phase) {
             .pressed => {
                 self.downs +|= 1;
-                if (self.downs == 1) self.call(self.ctx, .pressed);
+                if (self.downs == 1) self.call(self.ctx, .pressed) else log.debug("{s} pressed with {d} of its keys down already, so it's not pressed again", .{ self.id, self.downs - 1 });
             },
             .released => {
                 if (self.downs == 0) return;
@@ -413,9 +413,14 @@ fn onKey(self: *Keybinds, key: @import("root.zig").Key, down: bool, repeat: bool
         return true;
     }
     self.eat_chars = false;
-    if (repeat or self.paused.load(.acquire)) return false;
+    const paused = self.paused.load(.acquire);
+    if (repeat or paused) {
+        if (paused and !repeat) self.tellMissed(key, mods, "keybinds are paused");
+        return false;
+    }
 
     var consume = false;
+    var pressed = false;
     {
         self.lock.lockShared();
         defer self.lock.unlockShared();
@@ -425,14 +430,28 @@ fn onKey(self: *Keybinds, key: @import("root.zig").Key, down: bool, repeat: bool
             if (!b.matches(key, mods) or (typing and !b.while_typing)) continue;
             if (chord and b.held) continue;
             self.press(&self.held, key, b.serial);
+            pressed = true;
             consume = consume or b.consume.load(.acquire);
         }
     }
+    if (!pressed) self.tellMissed(key, mods, "its modifiers don't match");
     if (!consume) return false;
     self.consumed.insert(key);
     self.blocker.hideKey(key, true);
     self.eat_chars = true;
     return true;
+}
+
+/// Logs a press of a bound key that didn't set its binding off, for working out why one doesn't work.
+fn tellMissed(self: *Keybinds, key: @import("root.zig").Key, mods: @import("root.zig").Mods, why: []const u8) void {
+    self.lock.lockShared();
+    defer self.lock.unlockShared();
+    const typing = self.typing.load(.acquire);
+    for (self.bindings.items) |b| {
+        // Off while typing, as it should be
+        if (!b.keys.matches(key, .{}, true) or (typing and !b.while_typing)) continue;
+        log.debug("{t} went past {s}, as {s}: Ctrl {}, Shift {}, Alt {}, Super {}", .{ key, b.id, why, mods.ctrl, mods.shift, mods.alt, mods.super });
+    }
 }
 
 /// A bound chord with modifiers, like Ctrl+Z, which held keys on the same key give way to. Under `lock`.

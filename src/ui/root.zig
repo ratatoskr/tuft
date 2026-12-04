@@ -1969,6 +1969,11 @@ pub const DrawList = struct {
         raw("ImDrawList_AddCircleFilled")(self.ptr, vec2(centre), radius, colour, 0);
     }
 
+    /// Corners in order round it.
+    pub fn addQuadFilled(self: DrawList, p1: Vec2, p2: Vec2, p3: Vec2, p4: Vec2, colour: u32) void {
+        raw("ImDrawList_AddQuadFilled")(self.ptr, vec2(p1), vec2(p2), vec2(p3), vec2(p4), colour);
+    }
+
     /// Just the ring.
     pub fn addCircle(self: DrawList, centre: Vec2, radius: f32, colour: u32, thickness: f32) void {
         raw("ImDrawList_AddCircleEx")(self.ptr, vec2(centre), radius, colour, 0, thickness, 0);
