@@ -80,6 +80,7 @@ pub const WindowFlags = bitpack struct {
     no_focus_on_appearing: bool = false,
     no_nav: bool = false,
     no_docking: bool = false,
+    no_scroll_with_mouse: bool = false,
     /// A dot in the title or tab, without changing its id.
     unsaved_document: bool = false,
 };
@@ -272,6 +273,10 @@ pub const PickOptions = struct {
     overlap: bool = false,
     /// What's under it isn't indented as a tree, so there's nothing to `end`
     flat: bool = false,
+    /// Only its arrow opens it, leaving a double-click to the caller
+    arrow_only: bool = false,
+    /// Picked across every column of the table row it's in
+    span_columns: bool = false,
 };
 
 pub const PickNode = struct {
@@ -296,8 +301,10 @@ pub fn pickNode(label: [:0]const u8, options: PickOptions) PickNode {
     if (options.leaf) {
         bits |= c.ImGuiTreeNodeFlags_Leaf | c.ImGuiTreeNodeFlags_NoTreePushOnOpen;
     } else {
-        bits |= c.ImGuiTreeNodeFlags_OpenOnArrow | c.ImGuiTreeNodeFlags_OpenOnDoubleClick;
+        bits |= c.ImGuiTreeNodeFlags_OpenOnArrow;
+        if (!options.arrow_only) bits |= c.ImGuiTreeNodeFlags_OpenOnDoubleClick;
     }
+    if (options.span_columns) bits |= c.ImGuiTreeNodeFlags_SpanAllColumns;
     if (options.flat) bits |= c.ImGuiTreeNodeFlags_NoTreePushOnOpen;
     if (options.picked) bits |= c.ImGuiTreeNodeFlags_Selected;
     if (options.open_at_first) bits |= c.ImGuiTreeNodeFlags_DefaultOpen;
@@ -460,6 +467,15 @@ pub fn Sort(comptime Column: type) type {
         column: Column,
         descending: bool,
     };
+}
+
+/// The current table's first sort column, by index, and marks it handled.
+pub fn tableSortedBy() ?Sort(usize) {
+    const specs = raw("ImGui_TableGetSortSpecs")();
+    if (specs == null or specs.*.SpecsCount == 0) return null;
+    specs.*.SpecsDirty = false;
+    const spec = specs.*.Specs[0];
+    return .{ .column = @intCast(spec.ColumnIndex), .descending = spec.SortDirection == c.ImGuiSortDirection_Descending };
 }
 
 pub fn tableColumn(label: [:0]const u8) void {
@@ -661,6 +677,8 @@ pub const SelectableOptions = struct {
     double_click: bool = false,
     /// Widgets drawn over it still get clicks.
     allow_overlap: bool = false,
+    /// Pixels; 0 takes the rest of the row that way, and the text's height.
+    size: Vec2 = .{ 0, 0 },
 };
 
 pub fn selectableWith(label: [:0]const u8, selected: bool, options: SelectableOptions) bool {
@@ -668,7 +686,7 @@ pub fn selectableWith(label: [:0]const u8, selected: bool, options: SelectableOp
     if (options.span_columns) f |= c.ImGuiSelectableFlags_SpanAllColumns;
     if (options.double_click) f |= c.ImGuiSelectableFlags_AllowDoubleClick;
     if (options.allow_overlap) f |= c.ImGuiSelectableFlags_AllowOverlap;
-    return raw("ImGui_SelectableEx")(str(label), selected, f, vec2(.{ 0, 0 }));
+    return raw("ImGui_SelectableEx")(str(label), selected, f, vec2(options.size));
 }
 
 /// For an `f32` or `i32`.
@@ -680,15 +698,17 @@ pub fn slider(label: [:0]const u8, value: anytype, min: std.meta.Child(@TypeOf(v
     };
 }
 
-/// Drag box for an `f32`, `i32` or tuft_math vector. Double-click to type.
+/// Drag box for an `f32`, `i32`, tuft_math vector or 2 to 4 `f32`s. Double-click to type.
 pub fn drag(label: [:0]const u8, value: anytype, speed: f32) bool {
     return switch (std.meta.Child(@TypeOf(value))) {
         f32 => raw("ImGui_DragFloatEx")(str(label), value, speed, 0, 0, str("%.3f"), 0),
         i32 => raw("ImGui_DragIntEx")(str(label), value, speed, 0, 0, str("%d"), 0),
         math.Vec2 => raw("ImGui_DragFloat2Ex")(str(label), @ptrCast(value), speed, 0, 0, str("%.3f"), 0),
         math.Vec3 => raw("ImGui_DragFloat3Ex")(str(label), @ptrCast(value), speed, 0, 0, str("%.3f"), 0),
-        math.Vec4 => raw("ImGui_DragFloat4Ex")(str(label), @ptrCast(value), speed, 0, 0, str("%.3f"), 0),
-        else => |T| @compileError("ui.drag takes *f32, *i32 or a *Vec2, *Vec3 or *Vec4, not *" ++ @typeName(T)),
+        math.Vec4, [4]f32 => raw("ImGui_DragFloat4Ex")(str(label), @ptrCast(value), speed, 0, 0, str("%.3f"), 0),
+        [2]f32 => raw("ImGui_DragFloat2Ex")(str(label), @ptrCast(value), speed, 0, 0, str("%.3f"), 0),
+        [3]f32 => raw("ImGui_DragFloat3Ex")(str(label), @ptrCast(value), speed, 0, 0, str("%.3f"), 0),
+        else => |T| @compileError("ui.drag takes *f32, *i32, a *Vec2, *Vec3 or *Vec4, or 2 to 4 f32s, not *" ++ @typeName(T)),
     };
 }
 
@@ -716,6 +736,8 @@ pub const InputTextFlags = bitpack struct {
 
 pub const InputTextOptions = struct {
     flags: InputTextFlags = .{},
+    /// ImGui's own flags as they are, for passing on ones plugins gave.
+    imgui_flags: c.ImGuiInputTextFlags = 0,
     /// No frame padding, so it's one text line tall.
     tight: bool = false,
     /// Greyed out while empty.
@@ -726,7 +748,7 @@ pub fn inputTextWith(label: [:0]const u8, buffer: []u8, options: InputTextOption
     std.debug.assert(buffer.len > 0);
     if (options.tight) raw("ImGui_PushStyleVarY")(c.ImGuiStyleVar_FramePadding, 0);
     defer if (options.tight) raw("ImGui_PopStyleVar")();
-    const f = flags(c.ImGuiInputTextFlags, "ImGuiInputTextFlags_", options.flags);
+    const f = flags(c.ImGuiInputTextFlags, "ImGuiInputTextFlags_", options.flags) | options.imgui_flags;
     if (options.hint) |h| return raw("ImGui_InputTextWithHint")(str(label), str(h), @ptrCast(buffer.ptr), buffer.len, f);
     return raw("ImGui_InputText")(str(label), @ptrCast(buffer.ptr), buffer.len, f);
 }
@@ -767,6 +789,13 @@ const Grow = struct {
 pub fn inputTextMultiline(label: [:0]const u8, buffer: []u8, size: Vec2, input_flags: InputTextFlags) bool {
     std.debug.assert(buffer.len > 0);
     return raw("ImGui_InputTextMultilineEx")(str(label), @ptrCast(buffer.ptr), buffer.len, vec2(size), flags(c.ImGuiInputTextFlags, "ImGuiInputTextFlags_", input_flags), null, null);
+}
+
+/// `inputTextMultiline` with options. Pixels.
+pub fn inputTextMultilineWith(label: [:0]const u8, buffer: []u8, size: Vec2, options: InputTextOptions) bool {
+    std.debug.assert(buffer.len > 0);
+    const f = flags(c.ImGuiInputTextFlags, "ImGuiInputTextFlags_", options.flags) | options.imgui_flags;
+    return raw("ImGui_InputTextMultilineEx")(str(label), @ptrCast(buffer.ptr), buffer.len, vec2(size), f, null, null);
 }
 
 /// Shows `hint` greyed while it's empty, like an example, gone as soon as anything's typed.
@@ -898,6 +927,8 @@ pub const Style = struct {
     item_spacing: Vec2,
     /// Inside a widget, like between a slider and its label.
     item_inner_spacing: Vec2,
+    /// A tree level's indent.
+    indent_spacing: f32,
 };
 
 pub fn getStyle() Style {
@@ -909,11 +940,17 @@ pub fn getStyle() Style {
         .cell_padding = unscaled(style.*.CellPadding, s),
         .item_spacing = unscaled(style.*.ItemSpacing, s),
         .item_inner_spacing = unscaled(style.*.ItemInnerSpacing, s),
+        .indent_spacing = style.*.IndentSpacing / s,
     };
 }
 
 fn unscaled(v: c.ImVec2, s: f32) Vec2 {
     return .{ v.x / s, v.y / s };
+}
+
+/// The current window, not its children or what's over it.
+pub fn isWindowHovered() bool {
+    return raw("ImGui_IsWindowHovered")(0);
 }
 
 /// Previous widget is under the mouse.
@@ -961,6 +998,20 @@ pub fn focusNext() void {
 
 pub fn isWindowFocused() bool {
     return raw("ImGui_IsWindowFocused")(0);
+}
+
+pub const FocusOptions = struct {
+    /// Or one of its child windows
+    children: bool = false,
+    /// Any window at all
+    any: bool = false,
+};
+
+pub fn isWindowFocusedWith(options: FocusOptions) bool {
+    var f: c.ImGuiFocusedFlags = 0;
+    if (options.children) f |= c.ImGuiFocusedFlags_RootAndChildWindows;
+    if (options.any) f |= c.ImGuiFocusedFlags_AnyWindow;
+    return raw("ImGui_IsWindowFocused")(f);
 }
 
 /// Previous widget is on screen.
@@ -1039,9 +1090,46 @@ pub fn isMouseDown(which: MouseButton) bool {
     return raw("ImGui_IsMouseDown")(@backingInt(which));
 }
 
+/// Let go this frame.
+pub fn isMouseReleased(which: MouseButton) bool {
+    return raw("ImGui_IsMouseReleased")(@backingInt(which));
+}
+
 /// Went down this frame.
 pub fn isMouseClicked(which: MouseButton) bool {
     return raw("ImGui_IsMouseClicked")(@backingInt(which));
+}
+
+pub fn isMouseDoubleClicked(which: MouseButton) bool {
+    return raw("ImGui_IsMouseDoubleClicked")(@backingInt(which));
+}
+
+pub const MouseCursor = enum(c.ImGuiMouseCursor) {
+    arrow = c.ImGuiMouseCursor_Arrow,
+    text = c.ImGuiMouseCursor_TextInput,
+    resize_ew = c.ImGuiMouseCursor_ResizeEW,
+    resize_ns = c.ImGuiMouseCursor_ResizeNS,
+    hand = c.ImGuiMouseCursor_Hand,
+    not_allowed = c.ImGuiMouseCursor_NotAllowed,
+};
+
+/// For this frame.
+pub fn setMouseCursor(cursor: MouseCursor) void {
+    raw("ImGui_SetMouseCursor")(@backingInt(cursor));
+}
+
+pub fn isAnyMouseDown() bool {
+    return raw("ImGui_IsAnyMouseDown")();
+}
+
+/// Pixels moved since last frame.
+pub fn getMouseDelta() Vec2 {
+    return fromVec2(raw("ImGui_GetIO")().*.MouseDelta);
+}
+
+/// Wheel notches this frame, up is positive.
+pub fn getMouseWheel() f32 {
+    return raw("ImGui_GetIO")().*.MouseWheel;
 }
 
 /// For unnamed keys use `@enumFromInt(c.ImGuiKey_F5)`.
@@ -1329,6 +1417,15 @@ pub fn getTextLineHeight() f32 {
     return raw("ImGui_GetTextLineHeight")();
 }
 
+/// A framed widget's height, like a button's or a combo's.
+pub fn getFrameHeight() f32 {
+    return raw("ImGui_GetFrameHeight")();
+}
+
+pub fn getFrameHeightWithSpacing() f32 {
+    return raw("ImGui_GetFrameHeightWithSpacing")();
+}
+
 pub fn getTextLineHeightWithSpacing() f32 {
     return raw("ImGui_GetTextLineHeightWithSpacing")();
 }
@@ -1368,11 +1465,14 @@ pub fn invisibleButton(id_: [:0]const u8, size: Vec2) bool {
 pub const InvisibleButtonOptions = struct {
     /// Right-clicks press it too, not just left ones.
     right: bool = false,
+    /// Middle ones too.
+    middle: bool = false,
 };
 
 pub fn invisibleButtonWith(id_: [:0]const u8, size: Vec2, options: InvisibleButtonOptions) bool {
     var f: c.ImGuiButtonFlags = c.ImGuiButtonFlags_MouseButtonLeft;
     if (options.right) f |= c.ImGuiButtonFlags_MouseButtonRight;
+    if (options.middle) f |= c.ImGuiButtonFlags_MouseButtonMiddle;
     return raw("ImGui_InvisibleButton")(str(id_), vec2(size), f);
 }
 
@@ -1468,6 +1568,86 @@ pub fn dummy(size: Vec2) void {
     raw("ImGui_Dummy")(vec2(size));
 }
 
+/// 0 to 1 filled; negative runs back and forth, for unknown length. Pixels.
+pub fn progressBar(fraction: f32, size: Vec2, overlay: [:0]const u8) void {
+    raw("ImGui_ProgressBar")(fraction, vec2(size), str(overlay));
+}
+
+/// Puts the current window over the others. Between its begin and end.
+pub fn bringWindowToFront() void {
+    if (rawOptional(fn () callconv(.c) void, "tuft_imgui_bring_window_to_front")) |f| f();
+}
+
+/// Text wraps at `pixels` across the window till `end`, like in a tooltip, which sizes itself.
+pub fn textWrapAt(pixels: f32) TextWrap {
+    raw("ImGui_PushTextWrapPos")(pixels);
+    return .{};
+}
+
+pub const TextWrap = struct {
+    pub fn end(_: TextWrap) void {
+        raw("ImGui_PopTextWrapPos")();
+    }
+};
+
+/// The current font's height, in pixels.
+pub fn getFontSize() f32 {
+    return raw("ImGui_GetFontSize")();
+}
+
+/// One of a set, lit while `active`. True when clicked.
+pub fn radioButton(label: [:0]const u8, active: bool) bool {
+    return raw("ImGui_RadioButton")(str(label), active);
+}
+
+/// Typing goes to the next widget.
+pub fn setKeyboardFocusHere() void {
+    raw("ImGui_SetKeyboardFocusHere")();
+}
+
+/// From inside a popup.
+pub fn closeCurrentPopup() void {
+    raw("ImGui_CloseCurrentPopup")();
+}
+
+/// Lays out what's between it and `end` as one item, like for `sameLine`.
+pub fn group() Group {
+    raw("ImGui_BeginGroup")();
+    return .{};
+}
+
+pub const Group = struct {
+    pub fn end(_: Group) void {
+        raw("ImGui_EndGroup")();
+    }
+};
+
+/// The previous item's tooltip, while it's hovered, to fill with widgets.
+pub fn itemTooltip() ?ItemTooltip {
+    if (raw("ImGui_BeginItemTooltip")()) return .{};
+    return null;
+}
+
+pub const ItemTooltip = struct {
+    pub fn end(_: ItemTooltip) void {
+        raw("ImGui_EndTooltip")();
+    }
+};
+
+/// Seconds since ImGui started, for animating.
+pub fn getTime() f64 {
+    return raw("ImGui_GetTime")();
+}
+
+/// In the window, in pixels.
+pub fn getCursorPosXPixels() f32 {
+    return raw("ImGui_GetCursorPosX")();
+}
+
+pub fn setCursorPosXPixels(x: f32) void {
+    raw("ImGui_SetCursorPosX")(x);
+}
+
 pub fn newLine() void {
     raw("ImGui_NewLine")();
 }
@@ -1513,6 +1693,9 @@ pub const Viewport = struct {
     /// Without the OS's task bar and the like.
     work_pos: Vec2,
     work_size: Vec2,
+    /// Its OS window, null till the backend makes it.
+    handle: ?*anyopaque = null,
+    main: bool = false,
 
     pub fn centre(self: Viewport) Vec2 {
         return .{ self.work_pos[0] + self.work_size[0] / 2, self.work_pos[1] + self.work_size[1] / 2 };
@@ -1521,8 +1704,78 @@ pub const Viewport = struct {
 
 /// The game's window, or the app's.
 pub fn mainViewport() Viewport {
-    const v = raw("ImGui_GetMainViewport")();
-    return .{ .id = v.*.ID, .pos = fromVec2(v.*.Pos), .size = fromVec2(v.*.Size), .work_pos = fromVec2(v.*.WorkPos), .work_size = fromVec2(v.*.WorkSize) };
+    return viewportOf(raw("ImGui_GetMainViewport")());
+}
+
+/// The one the current window's in.
+pub fn windowViewport() Viewport {
+    return viewportOf(raw("ImGui_GetWindowViewport")());
+}
+
+fn viewportOf(v: *c.ImGuiViewport) Viewport {
+    // PlatformHandle is set once ImGui made the window; PlatformHandleRaw is the main one's from the start
+    const handle = if (v.*.PlatformHandle != null) v.*.PlatformHandleRaw else null;
+    return .{
+        .id = v.*.ID,
+        .pos = fromVec2(v.*.Pos),
+        .size = fromVec2(v.*.Size),
+        .work_pos = fromVec2(v.*.WorkPos),
+        .work_size = fromVec2(v.*.WorkSize),
+        .handle = handle,
+        .main = v == raw("ImGui_GetMainViewport")(),
+    };
+}
+
+/// The current window's OS window has focus. True if the backend can't tell.
+pub fn isOsWindowFocused() bool {
+    if (raw("ImGui_GetPlatformIO")().*.Platform_GetWindowFocus == null) return true;
+    return raw("ImGui_GetWindowViewport")().*.Flags & c.ImGuiViewportFlags_IsFocused != 0;
+}
+
+/// True once if viewport `id`'s OS close button was pressed, and stops ImGui closing it.
+pub fn takeViewportCloseRequest(id_: c.ImGuiID) bool {
+    const list = raw("ImGui_GetPlatformIO")().*.Viewports;
+    if (list.Size <= 0) return false;
+    for (list.Data[0..@intCast(list.Size)]) |vp| {
+        if (vp.*.ID != id_ or !vp.*.PlatformRequestClose) continue;
+        vp.*.PlatformRequestClose = false;
+        return true;
+    }
+    return false;
+}
+
+/// How the next window's OS window behaves once pulled out.
+pub const WindowClass = struct {
+    /// A taskbar button and a spot in Alt+Tab, not owned by the main window.
+    top_level: bool = false,
+    /// With the OS's frame, for minimize and maximize.
+    decorated: bool = false,
+    topmost: bool = false,
+};
+
+pub fn setNextWindowClass(class: WindowClass) void {
+    // What its C++ constructor gives, which C doesn't run
+    var w = std.mem.zeroes(c.ImGuiWindowClass);
+    w.ParentViewportId = if (class.top_level) 0 else std.math.maxInt(c.ImGuiID);
+    w.DockingAllowUnclassed = true;
+    if (class.top_level) w.ViewportFlagsOverrideClear |= c.ImGuiViewportFlags_NoTaskBarIcon;
+    if (class.decorated) w.ViewportFlagsOverrideClear |= c.ImGuiViewportFlags_NoDecoration;
+    if (class.topmost) w.ViewportFlagsOverrideSet |= c.ImGuiViewportFlags_TopMost;
+    raw("ImGui_SetNextWindowClass")(&w);
+}
+
+/// The dock node the current window's in, 0 if none.
+pub fn getWindowDockId() c.ImGuiID {
+    return raw("ImGui_GetWindowDockID")();
+}
+
+pub fn setNextWindowDockId(node: c.ImGuiID, when: Cond) void {
+    raw("ImGui_SetNextWindowDockID")(node, cond(when));
+}
+
+/// Pixels; negative leaves that much room. Returns its id.
+pub fn dockSpace(id_: c.ImGuiID, size: Vec2) c.ImGuiID {
+    return raw("ImGui_DockSpaceEx")(id_, vec2(size), 0, null);
 }
 
 /// Pixels. `pivot` is which part of the window goes at `pos`, like `.{ 0.5, 0.5 }` for its middle.
@@ -1672,6 +1925,7 @@ pub const Col = enum(c.ImGuiCol) {
     button = c.ImGuiCol_Button,
     button_hovered = c.ImGuiCol_ButtonHovered,
     button_active = c.ImGuiCol_ButtonActive,
+    header = c.ImGuiCol_Header,
     header_hovered = c.ImGuiCol_HeaderHovered,
     separator = c.ImGuiCol_Separator,
     frame_bg_active = c.ImGuiCol_FrameBgActive,
@@ -1729,6 +1983,28 @@ pub const DrawList = struct {
         raw("ImDrawList_AddRectEx")(self.ptr, vec2(min), vec2(max), colour, rounding, thickness, 0);
     }
 
+    /// Draws only inside it until `popClipRect`.
+    pub fn pushClipRect(self: DrawList, min: Vec2, max: Vec2) void {
+        raw("ImDrawList_PushClipRect")(self.ptr, vec2(min), vec2(max), true);
+    }
+
+    /// `uv0` and `uv1` are the texture's corners at `min` and `max`.
+    pub fn addImage(self: DrawList, texture: c.ImTextureRef, min: Vec2, max: Vec2, uv0: Vec2, uv1: Vec2, colour: u32) void {
+        raw("ImDrawList_AddImageEx")(self.ptr, texture, vec2(min), vec2(max), vec2(uv0), vec2(uv1), colour);
+    }
+
+    /// For images drawn after, if the renderer can; `.nearest` keeps texels square.
+    pub fn setSampler(self: DrawList, sampler: Sampler) void {
+        const pio = raw("ImGui_GetPlatformIO")();
+        const set = switch (sampler) {
+            .nearest => pio.*.DrawCallback_SetSamplerNearest,
+            .linear => pio.*.DrawCallback_SetSamplerLinear,
+        } orelse return;
+        raw("ImDrawList_AddCallbackEx")(self.ptr, set, null, 0);
+    }
+
+    pub const Sampler = enum { nearest, linear };
+
     /// Draws past the current clip until `popClipRect`.
     pub fn pushClipRectFullScreen(self: DrawList) void {
         raw("ImDrawList_PushClipRectFullScreen")(self.ptr);
@@ -1746,6 +2022,16 @@ pub fn getWindowDrawList() DrawList {
 /// Under every window in the main viewport.
 pub fn getBackgroundDrawList() DrawList {
     return .{ .ptr = @ptrCast(raw("ImGui_GetBackgroundDrawListEx")(raw("ImGui_GetMainViewport")())) };
+}
+
+/// Under every window in the current window's viewport.
+pub fn getViewportBackgroundDrawList() DrawList {
+    return .{ .ptr = @ptrCast(raw("ImGui_GetBackgroundDrawList")()) };
+}
+
+/// Over every window in the current window's viewport.
+pub fn getForegroundDrawList() DrawList {
+    return .{ .ptr = @ptrCast(raw("ImGui_GetForegroundDrawList")()) };
 }
 
 /// Fonts a host loaded. Each UI thread has its own ImGui, so its own fonts.
