@@ -1,7 +1,7 @@
 .{
     .name = .tuft,
     .version = "0.0.0",
-    .minimum_zig_version = "0.18.0-dev.1385+f20d3fbca",
+    .minimum_zig_version = "0.18.0-dev.1399+c621b773a",
     .fingerprint = 0xf3ec3b68ca38da0c,
     .paths = .{
         "src",
@@ -14,12 +14,12 @@
     },
     .dependencies = .{
         .salamander = .{
-            .url = "git+https://github.com/ratatoskr/salamander.git#aa1c8cbf2d81c5b99a1eaecdd9b8fffae15f2973",
-            .hash = "salamander-0.0.1-6ZeDNqJ6GQA4o3gmEWfITS4PwOHhEKNKTQ5aubss1MeF",
+            .url = "git+https://github.com/ratatoskr/salamander.git#50a7208275c4698cea6b4a378871654e63b77d3a",
+            .hash = "salamander-0.0.1-6ZeDNgUrGgAD23VJoACe2RCbCL2o7bJI6kdxXmV6WEdI",
         },
         .texzel = .{
-            .url = "git+https://github.com/asgardkat/texzel#43ed545c5f3862b95b84d90c7d0e49d55e4724b8",
-            .hash = "texzel-0.0.0-3wtYWLFCWwFnGFiFx9UQtQlKfs3-RCkh7l71G-9mEvOK",
+            .url = "git+https://github.com/asgardkat/texzel#e99fc655272c2b8ad0b028afe722a7463747645f",
+            .hash = "texzel-0.0.0-3wtYWLFCWwFIVaKvyMt9oiTwz8bwbWRrS7EfkQ_fzl8y",
         },
         .vulkan_headers = .{
             .url = "git+https://github.com/KhronosGroup/Vulkan-Headers?ref=v1.4.369#d277a0a3cda9c682708c93279f0c72cd6b0ae3f3",
